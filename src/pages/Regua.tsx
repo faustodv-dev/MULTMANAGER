@@ -259,7 +259,7 @@ export default function Regua() {
                       <tbody>
                         {ultimos.map((e, i) => (
                           <tr key={i} className="border-t">
-                            <td className="py-1 pr-3 whitespace-nowrap">{e.enviado_em ? dataHora(e.enviado_em) : "na fila"}</td>
+                            <td className="py-1 pr-3 whitespace-nowrap">{(e.enviado_em || e.agendado_para) ? dataHora((e.enviado_em || e.agendado_para) as string) : "na fila"}</td>
                             <td className={cn("pr-3 whitespace-nowrap", e.texto && "cursor-help underline decoration-dotted")} title={e.texto || undefined}>{e.offset_dias != null ? rotulo(e.offset_dias) : "—"}</td>
                             <td className="pr-3">{e.alunos || "—"}</td>
                             <td className="pr-3 whitespace-nowrap">{e.valor_centavos != null ? reais(e.valor_centavos) : "—"}</td>
