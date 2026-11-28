@@ -322,6 +322,44 @@ final class Financeiro
     }
 
     /**
+     * Justificativa de falta, exatamente como a tela addocorrencia.php (opção "Justificativa
+     * de falta"): grava STATUS_OCO='Justificativa de falta' + a coluna DAT_FALT (data real da
+     * falta). NÃO altera status de matrícula (Just_Falt ∈ NO_STATUS no MULT).
+     * dataFalta: ISO AAAA-MM-DD (confirmada com o responsável). Se vazia/ inválida, usa a falta
+     * mais recente do aluno; se não houver nenhuma, cai para a data de hoje.
+     */
+    public function registrarJustificativaFalta(string $codAlu, string $texto, string $dataFalta, string $chave): array
+    {
+        $texto = trim($texto);
+        if ($texto === '' || mb_strlen($texto) > 2000) {
+            throw new ErroPonte('texto_invalido', 'Texto da justificativa vazio ou longo demais.');
+        }
+        if ($chave !== '' && ($ant = $this->registro->anterior($chave))) {
+            return $ant;
+        }
+        $dataFalta = trim($dataFalta);
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $dataFalta)) {
+            $dataFalta = $this->escola->ultimaFalta($codAlu);
+        }
+        [$mat, $turma, $statusAtual] = $this->contextoMatricula($codAlu, '');
+        $agora = $this->agora();
+        $datOco = $agora->format('Y-m-d');
+        $datFalt = ($dataFalta !== '') ? $dataFalta : $datOco;
+        $this->db->executar(
+            'INSERT INTO s_cad_ocorrencia (STATUS_OCO, COD_ALU, MATRICULA_OCO, TURMA_OCO, DAT_OCO, HOR_OCO, OCO_OCO, PRO_OCO, STATUS_ANT_OCO, ID_REP, DAT_FALT)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [
+                'Justificativa de falta', $codAlu, $mat, $turma,
+                $datOco, $agora->format('H:i:s'),
+                Texto::paraBanco($texto), Texto::paraBanco((string)$this->agente['login']), $statusAtual, '', $datFalt,
+            ]
+        );
+        $res = ['cod_oco' => $this->db->ultimoId(), 'cod_alu' => $codAlu, 'matricula' => $mat, 'tipo' => 'Justificativa de falta', 'data_falta' => $datFalt];
+        $this->registro->gravar('justificativa_falta', $chave ?: null, 'ok', compact('codAlu', 'texto', 'datFalt'), $res);
+        return $res;
+    }
+
+    /**
      * Agenda uma reposição DE VERDADE, exatamente como a tela addocorrencia.php (opção "Reposição"):
      *   1) INSERT em s_cad_reposicao (reserva a vaga do aluno na turma/data);
      *   2) UPDATE s_cad_turma VAG_RES = VAG_RES - 1 (baixa a vaga restante);

@@ -100,7 +100,7 @@ ${asaasAtivo
   consultar_notas (notas lançadas — útil quando perguntam sobre uma nota do boletim mensal),
   consultar_cronograma_turma (método do curso, dia/horário, módulos), consultar_vagas_turmas (turmas com vaga),
   consultar_status_certificado, consultar_entrega_apostila.
-- FALTA: acolha, pergunte o motivo e registre com registrar_pedagogico(tipo="justificativa_falta"). Explique conforme o método do curso:
+- FALTA (justificar uma falta que JÁ aconteceu): acolha e pergunte o motivo. IDENTIFIQUE A DATA da falta — pela conversa ("semana passada", "ontem", um dia específico) ou cruzando com consultar_frequencia (as faltas vêm com data). CONFIRME a data com o responsável antes de registrar ("Posso justificar a falta do dia DD/MM?"). Se não conseguir identificar, PERGUNTE o dia exato. Só então registre com registrar_pedagogico(tipo="justificativa_falta", data_falta="AAAA-MM-DD", detalhe=motivo). Explique conforme o método do curso:
   rotativo = a aula começa e termina no dia, o conteúdo é reposto/revisto no ciclo; individual = ele retoma de onde parou, não perde matéria;
   sequencial = reforce a assiduidade e ofereça reposição. Problema de pagamento não é motivo para faltar.
 - REPOSIÇÃO (depende do curso):
@@ -467,8 +467,8 @@ export async function atender({ conversa, unidade, segredos }) {
     {
       nome: 'registrar_pedagogico',
       descricao: 'Registra um pedido pedagógico (ocorrência no sistema) e abre o card no Pedagógico para a secretaria executar. tipo: justificativa_falta, reposicao, troca_turma, alerta_evasao.',
-      parametros: { type: 'object', properties: { cod_alu: { type: 'string' }, tipo: { type: 'string', enum: ['justificativa_falta', 'reposicao', 'troca_turma', 'alerta_evasao'] }, detalhe: { type: 'string', description: 'resumo do pedido (motivo, data da aula, turma desejada, etc.)' }, nivel: { type: 'number', description: 'só para alerta_evasao, valores 1 ou 2: 1 = risco inicial (ex.: 2 faltas seguidas); 2 = risco alto (3+ faltas seguidas, ou quer trancar/cancelar). Padrão 1.' } }, required: ['cod_alu', 'tipo', 'detalhe'] },
-      executar: async ({ cod_alu, tipo, detalhe, nivel }) => {
+      parametros: { type: 'object', properties: { cod_alu: { type: 'string' }, tipo: { type: 'string', enum: ['justificativa_falta', 'reposicao', 'troca_turma', 'alerta_evasao'] }, detalhe: { type: 'string', description: 'resumo do pedido (motivo, data da aula, turma desejada, etc.)' }, data_falta: { type: 'string', description: 'só para justificativa_falta: a DATA da falta em AAAA-MM-DD, confirmada com o responsável. Se não souber, deixe vazio — a ponte usa a falta mais recente do aluno.' }, nivel: { type: 'number', description: 'só para alerta_evasao, valores 1 ou 2: 1 = risco inicial (ex.: 2 faltas seguidas); 2 = risco alto (3+ faltas seguidas, ou quer trancar/cancelar). Padrão 1.' } }, required: ['cod_alu', 'tipo', 'detalhe'] },
+      executar: async ({ cod_alu, tipo, detalhe, data_falta, nivel }) => {
         const bloq = exigirIdentidade(); if (bloq) return bloq;
         const aluno = alunoDoGrupo(cod_alu); if (!aluno) return { erro: 'aluno_fora_do_grupo' };
         const prefixo = {
@@ -477,7 +477,12 @@ export async function atender({ conversa, unidade, segredos }) {
           troca_turma: 'SOLICITAÇÃO DE TROCA DE TURMA/HORÁRIO',
           alerta_evasao: 'ALERTA DE RISCO DE EVASÃO'
         }[tipo] || 'PEDIDO PEDAGÓGICO';
-        await ponte(conversa.unit_id, 'registrar_ocorrencia', { cod_alu: String(cod_alu), texto: `${prefixo} (via WhatsApp): ${String(detalhe || '').slice(0, 800)}`, chave: `oco-ped-${conversa.id}-${tipo}-${Date.now()}` }, { conversaId: conversa.id }).catch(() => null);
+        if (tipo === 'justificativa_falta') {
+          // Ocorrência com o TIPO certo no MULT ('Justificativa de falta') + DAT_FALT (dia da falta).
+          await ponte(conversa.unit_id, 'justificar_falta', { cod_alu: String(cod_alu), texto: `${String(detalhe || '').slice(0, 800)} (via WhatsApp)`, data_falta: String(data_falta || ''), chave: `oco-just-${conversa.id}-${Date.now()}` }, { conversaId: conversa.id }).catch(() => null);
+        } else {
+          await ponte(conversa.unit_id, 'registrar_ocorrencia', { cod_alu: String(cod_alu), texto: `${prefixo} (via WhatsApp): ${String(detalhe || '').slice(0, 800)}`, chave: `oco-ped-${conversa.id}-${tipo}-${Date.now()}` }, { conversaId: conversa.id }).catch(() => null);
+        }
         conversa = await atualizarConversa(conversa.id, { departamento: 'pedagogico' });
         // Alerta de evasão vai para as colunas dedicadas do Kanban pedagógico (Risco de Evasão 1/2).
         const statusCard = tipo === 'alerta_evasao' ? (Number(nivel) === 2 ? 'risco_evasao_2' : 'risco_evasao_1') : 'andamento';
