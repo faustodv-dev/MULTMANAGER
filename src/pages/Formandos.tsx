@@ -206,14 +206,14 @@ export default function Formandos() {
                 <p className="mb-2 flex items-center gap-2 font-semibold"><Users className="h-4 w-4" /> Últimos na fila</p>
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">
-                    <thead className="text-left text-xs text-muted-foreground"><tr><th className="py-1 pr-3">Aluno</th><th className="pr-3">Etapa</th><th className="pr-3">Status</th><th>Enviado</th></tr></thead>
+                    <thead className="text-left text-xs text-muted-foreground"><tr><th className="py-1 pr-3">Aluno</th><th className="pr-3">Etapa</th><th className="pr-3">Status</th><th>Quando</th></tr></thead>
                     <tbody>
                       {ultimos.map((f, i) => (
                         <tr key={i} className="border-t">
                           <td className="py-1 pr-3">{f.alunos || "—"}</td>
                           <td className="pr-3 whitespace-nowrap">{rotuloEtapa[f.categoria || ""]?.split(" (")[0] || f.categoria}</td>
                           <td className="pr-3 whitespace-nowrap"><span className={f.status === "enviado" ? "text-emerald-600" : f.status === "erro" ? "text-rose-600" : "text-muted-foreground"}>{statusRotulo[f.status] || f.status}</span></td>
-                          <td className="whitespace-nowrap">{f.enviado_em ? dataHora(f.enviado_em) : "—"}</td>
+                          <td className="whitespace-nowrap">{(f.enviado_em || f.agendado_para) ? dataHora((f.enviado_em || f.agendado_para) as string) : "—"}</td>
                         </tr>
                       ))}
                     </tbody>
