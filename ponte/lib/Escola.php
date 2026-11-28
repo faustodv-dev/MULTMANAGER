@@ -749,8 +749,8 @@ final class Escola
                     'status' => trim(Texto::doBanco($r['STATUS_MAT'] ?? '')),
                 ];
             }
-            foreach ($this->db->todos("SELECT COD_ALU, DAT_OCO FROM s_cad_ocorrencia WHERE STATUS_OCO = 'Justificativa de falta' AND COD_ALU IN ($ph)", $slice) as $r) {
-                $just[(string)$r['COD_ALU']][] = Texto::dataIso($r['DAT_OCO']);
+            foreach ($this->db->todos("SELECT COD_ALU, DAT_OCO, DAT_FALT FROM s_cad_ocorrencia WHERE STATUS_OCO = 'Justificativa de falta' AND COD_ALU IN ($ph)", $slice) as $r) {
+                $just[(string)$r['COD_ALU']][] = ['falt' => Texto::dataIso($r['DAT_FALT'] ?? ''), 'oco' => Texto::dataIso($r['DAT_OCO'] ?? '')];
             }
             // Reposições (contam como participação na frequência). Fonte: s_cad_reposicao.
             if ($colRepAlu !== '') {
@@ -867,7 +867,11 @@ final class Escola
             }
             $temJust = false;
             foreach ($just[$codAlu] ?? [] as $dj) {
-                if ($dj !== '' && abs((strtotime($dj) - strtotime($data)) / 86400) <= 7) {
+                if ($dj['falt'] !== '') {
+                    // Registro novo: casa o DIA EXATO da falta (DAT_FALT).
+                    if ($dj['falt'] === $data) { $temJust = true; break; }
+                } elseif ($dj['oco'] !== '' && abs((strtotime($dj['oco']) - strtotime($data)) / 86400) <= 7) {
+                    // Registro antigo (sem DAT_FALT): janela no dia do registro.
                     $temJust = true;
                     break;
                 }
@@ -938,24 +942,40 @@ final class Escola
     public function justificativaDeFalta(string $codAlu, string $dataIso = '', int $diasJanela = 7): array
     {
         $rows = $this->db->todos(
-            "SELECT DAT_OCO, OCO_OCO FROM s_cad_ocorrencia WHERE COD_ALU = ? AND STATUS_OCO = 'Justificativa de falta' ORDER BY COD_OCO DESC LIMIT 20",
+            "SELECT DAT_OCO, DAT_FALT, OCO_OCO FROM s_cad_ocorrencia WHERE COD_ALU = ? AND STATUS_OCO = 'Justificativa de falta' ORDER BY COD_OCO DESC LIMIT 20",
             [$codAlu]
         );
         $data = Texto::dataIso($dataIso);
-        $lista = array_map(fn($r) => [
-            'data' => Texto::dataIso($r['DAT_OCO'] ?? ''),
-            'texto' => trim(strip_tags(str_replace(['<br>', '<br/>', '<br />'], ' ', Texto::doBanco($r['OCO_OCO'] ?? '')))),
-        ], $rows);
+        $lista = [];
         $justificado = false;
-        if ($data !== '') {
-            foreach ($lista as $j) {
-                if ($j['data'] !== '' && abs((strtotime($j['data']) - strtotime($data)) / 86400) <= $diasJanela) {
+        foreach ($rows as $r) {
+            $datFalt = Texto::dataIso($r['DAT_FALT'] ?? '');
+            $datOco = Texto::dataIso($r['DAT_OCO'] ?? '');
+            $lista[] = [
+                'data' => $datFalt ?: $datOco,
+                'texto' => trim(strip_tags(str_replace(['<br>', '<br/>', '<br />'], ' ', Texto::doBanco($r['OCO_OCO'] ?? '')))),
+            ];
+            if ($data !== '' && !$justificado) {
+                if ($datFalt !== '') {
+                    // Registro novo: casa o DIA EXATO da falta (coluna DAT_FALT).
+                    if ($datFalt === $data) { $justificado = true; }
+                } elseif ($datOco !== '' && abs((strtotime($datOco) - strtotime($data)) / 86400) <= $diasJanela) {
+                    // Registro antigo (sem DAT_FALT): janela no dia do registro.
                     $justificado = true;
-                    break;
                 }
             }
         }
         return ['justificado' => $justificado, 'justificativas' => $lista];
+    }
+
+    /** Data (ISO) da falta mais recente do aluno (FAL_PRE='N'); '' se não houver. Base p/ DAT_FALT. */
+    public function ultimaFalta(string $codAlu): string
+    {
+        $r = $this->db->um(
+            "SELECT DAT_FAL FROM s_cad_pres_aluno WHERE COD_ALU = ? AND UPPER(FAL_PRE) = 'N' ORDER BY DAT_FAL DESC LIMIT 1",
+            [$codAlu]
+        );
+        return $r ? Texto::dataIso($r['DAT_FAL']) : '';
     }
 
     /**

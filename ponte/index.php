@@ -155,6 +155,7 @@ try {
             ? throw new ErroPonte('baixa_desligada', 'Baixa automática desligada nesta unidade (modo sombra).', [], 403)
             : $fin()->baixar((array)($req['cod_pars'] ?? []), (int)($req['valor_pago'] ?? 0), $s('data_pagamento'), $s('chave'), false, $s('origem', 'agente'), $s('detalhe'), !empty($req['confiar_valor'])),
         'registrar_ocorrencia' => $fin()->registrarOcorrencia($s('cod_alu'), $s('matricula'), $s('texto'), $s('chave')),
+        'justificar_falta' => $fin()->registrarJustificativaFalta($s('cod_alu'), $s('texto'), $s('data_falta'), $s('chave')),
         'agendar_reposicao' => $fin()->agendarReposicao($s('cod_alu'), $s('turma'), $s('data'), $s('chave')),
         'lancar_nota' => $fin()->lancarNota($s('cod_alu'), $s('cod_mat'), $s('criterio'), $s('valor'), $s('modulo'), $s('data'), $s('chave')),
         'remover_nota' => $fin()->removerNota($s('cod')),

@@ -174,6 +174,27 @@ confere('agendamento gravado', [(string)$a['COD_ALU'], $a['DAT_VENC'], (string)$
 $oa = $db->um('SELECT * FROM s_cad_ocorrencia WHERE COD_OCO = ?', [$ag['ocorrencia']['cod_oco']]);
 confere('ocorrência agend_pag ligada', [$oa['STATUS_OCO'], $oa['ID_REP']], ['agend_pag', (string)$ag['agendamento_id']]);
 
+// Justificativa de falta: tipo próprio 'Justificativa de falta' + coluna DAT_FALT (como addocorrencia.php),
+// sem mexer em status de matrícula. Faltas seed de 13882: 'N' em 2026-10-22 e 2026-10-29.
+echo "== Justificativa de falta (tipo próprio + DAT_FALT)\n";
+$statusAntesJust = $db->um("SELECT STATUS_MAT FROM s_cad_matricula WHERE COD_ALU='13882' ORDER BY COD_MATRICULA DESC LIMIT 1")['STATUS_MAT'];
+$jf = $fin->registrarJustificativaFalta('13882', 'Falta por doença', '2026-10-22', 'just-1');
+$jo = $db->um('SELECT * FROM s_cad_ocorrencia WHERE COD_OCO = ?', [$jf['cod_oco']]);
+confere('justificativa: STATUS_OCO correto', Texto::doBanco($jo['STATUS_OCO']), 'Justificativa de falta');
+confere('justificativa: DAT_FALT = data informada', $jo['DAT_FALT'], '2026-10-22');
+confere('justificativa: PRO_OCO = agente', Texto::doBanco($jo['PRO_OCO']), 'AGENTE IA');
+confere('justificativa: NÃO alterou status de matrícula', $db->um("SELECT STATUS_MAT FROM s_cad_matricula WHERE COD_ALU='13882' ORDER BY COD_MATRICULA DESC LIMIT 1")['STATUS_MAT'], $statusAntesJust);
+confere('justificativa: mesma chave não duplica', $fin->registrarJustificativaFalta('13882', 'x', '2026-10-22', 'just-1')['cod_oco'], $jf['cod_oco']);
+// Sem data informada → cai na falta mais recente (2026-10-29).
+$jf2 = $fin->registrarJustificativaFalta('13882', 'Sem data informada', '', 'just-2');
+confere('justificativa: DAT_FALT cai na falta mais recente', $db->um('SELECT DAT_FALT FROM s_cad_ocorrencia WHERE COD_OCO = ?', [$jf2['cod_oco']])['DAT_FALT'], '2026-10-29');
+// Leitura casa pelo DIA EXATO da falta (DAT_FALT), não pela janela.
+confere('leitura: dia exato justificado (22/10)', $escola->justificativaDeFalta('13882', '2026-10-22')['justificado'], true);
+confere('leitura: dia sem justificativa não casa (28/11)', $escola->justificativaDeFalta('13882', '2026-11-28')['justificado'], false);
+// Compatibilidade: registro ANTIGO sem DAT_FALT ainda casa pela janela no DAT_OCO.
+$db->executar("INSERT INTO s_cad_ocorrencia (STATUS_OCO, COD_ALU, DAT_OCO, HOR_OCO, OCO_OCO, DAT_FALT) VALUES ('Justificativa de falta','13882','2026-09-15','10:00:00','antiga','')");
+confere('leitura: registro antigo sem DAT_FALT usa janela', $escola->justificativaDeFalta('13882', '2026-09-16')['justificado'], true);
+
 // Reposição real (como a tela do MULT): reserva em s_cad_reposicao + ocorrência 'Reposição'.
 // Relógio = 2026-11-04 (quarta). 001INF tem aula Quarta-Feira → 2026-11-11 é dia de aula e futuro.
 echo "== Reposição (Informática)\n";
