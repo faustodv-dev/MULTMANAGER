@@ -82,12 +82,31 @@ export async function agendarComLimite(unitId, itens) {
   const cfg = await configDisparos(unitId);
   const abertos = await telefonesAbertos(unitId, lista.map((i) => i.telefone));
 
+  // Aviso de AULA (categoria lembrete_aula) é tempo-sensível: só vale ANTES da aula do dia.
+  // Nunca entra no teto nem rola pro dia seguinte. Mantém o horário que a própria régua
+  // calculou (agendado_para) e só espalha com um gap curto p/ não sair tudo no mesmo
+  // instante. OBS: broadcast manual (mesma origem regua_aviso, categoria 'broadcast') NÃO
+  // entra aqui — segue no fluxo normal de teto p/ proteger o chip.
+  const avisoItens = [];
   const abertasItens = [];
   const novasItens = [];
-  for (const it of lista) (abertos.has(digitos(it.telefone)) ? abertasItens : novasItens).push(it);
+  for (const it of lista) {
+    if (String(it.categoria || '') === 'lembrete_aula') avisoItens.push(it);
+    else if (abertos.has(digitos(it.telefone))) abertasItens.push(it);
+    else novasItens.push(it);
+  }
 
   const out = [];
   const agora = Date.now();
+
+  let accAviso = rand(0, 20) * 1000;
+  for (const it of avisoItens) {
+    const base = it.agendado_para ? new Date(it.agendado_para).getTime() : agora;
+    const t = base + accAviso;
+    out.push({ ...it, agendado_para: new Date(Math.max(t, agora + 30000)).toISOString(), metadata: { ...(it.metadata || {}), conversa: 'aviso' } });
+    accAviso += rand(25, 70) * 1000;
+  }
+
   let acc = 0;
   for (const it of abertasItens) {
     acc += rand(18, 45) * 1000;
