@@ -1038,11 +1038,17 @@ async function startUnitWhatsApp(unitId, unitName = 'Unidade MULT') {
       logger,
       browser: Browsers.ubuntu('Desktop'),
       markOnlineOnConnect: true,
-      syncFullHistory: true,
+      // PR3: nao puxa historico completo. O CRM so precisa de mensagens NOVAS
+      // (via messages.upsert), nunca do historico antigo. syncFullHistory:true
+      // fazia o Baileys aprender milhares de contatos -> milhares de arquivos
+      // session-/lid-mapping- (13k+ no Rio Verde) e memoria subindo (213MB).
+      syncFullHistory: false,
       shouldSyncHistoryMessage: (msg) => {
         const sType = msg?.syncType;
-        if (sType === undefined || sType === null) return true;
-        return sType === 0 || sType === 1 || sType === 2 || sType === 3;
+        // So aceita o bootstrap leve (0=INITIAL_BOOTSTRAP, 1=INITIAL_STATUS_V3).
+        // Recusa 2=FULL, 3=RECENT (o aviso expirado que loopava) e 6=ON_DEMAND,
+        // que sao os pesados que incham/loopam a sessao. Na duvida, nao sincroniza.
+        return sType === 0 || sType === 1;
       },
       fireInitQueries: true,
       generateHighQualityLinkPreview: false,
