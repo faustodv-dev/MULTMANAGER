@@ -84,6 +84,7 @@ const backupInFlight = {};
 // v10.1: economia de banda do Render (plano free): só envia backup quando o conteúdo mudou
 const lastBackupHash = {};
 const lastBackupOkAt = {};
+const lastBackupComposition = {}; // por unidade: o que foi pro snapshot (creds, sessions, pre_keys, …) — visível no /status
 const BACKUP_FORCE_REFRESH_MS = 6 * 60 * 60 * 1000; // mesmo sem mudança, reenvia a cada 6 h (garante que a nuvem tem uma cópia)
 const netStats = { backupBytes: 0, backupCount: 0, backupSkippedUnchanged: 0, webhookBytes: 0, webhookCount: 0 };
 const pendingSendCount = {};
@@ -493,16 +494,33 @@ async function executeLeanBackupToSupabase(unitId, authFolder, opts = {}) {
 
     const recentKeyFiles = newestFiles(
       (f) => f !== 'creds.json' && (f.startsWith('session-') || f.startsWith('app-state-sync-key-')),
-      60
+      400
     );
+    // v11: pre-keys (chaves de 1º contato). SEM elas, após um restart o restore volta sem as chaves
+    // e a unidade fica SURDA para contato NOVO (causa da recaída). O Baileys gera ~812 de uma vez;
+    // guardamos as mais recentes (até 1500).
+    const preKeyFiles = newestFiles((f) => f.startsWith('pre-key-'), 1500);
     // v10: mapa LID→telefone do Baileys (arquivos minúsculos) sobrevive ao deploy
     const lidFiles = newestFiles((f) => f.startsWith('lid-mapping-'), 200);
 
-    for (const item of [...recentKeyFiles, ...lidFiles]) {
+    for (const item of [...recentKeyFiles, ...preKeyFiles, ...lidFiles]) {
       try {
         snapshot[item.name] = fs.readFileSync(item.fullPath, 'utf-8');
       } catch {}
     }
+
+    // Composição do snapshot (visível no /status): valida que pre_keys > 0 e ~= local_pre_keys.
+    const comp = (pref) => Object.keys(snapshot).filter((k) => k.startsWith(pref)).length;
+    lastBackupComposition[unitId] = {
+      creds: comp('creds'),
+      sessions: comp('session-'),
+      pre_keys: comp('pre-key-'),
+      app_state: comp('app-state-'),
+      lid_mapping: comp('lid-mapping-'),
+      total: Object.keys(snapshot).length,
+      local_pre_keys: allFiles.filter((f) => f.startsWith('pre-key-')).length,
+      local_total: allFiles.length
+    };
 
     // v10.1: conteúdo idêntico ao último backup bem-sucedido => não gasta banda
     const snapHash = crypto
@@ -551,7 +569,7 @@ async function executeLeanBackupToSupabase(unitId, authFolder, opts = {}) {
       lastBackupOkAt[unitId] = Date.now();
       netStats.backupBytes += backupBody.length;
       netStats.backupCount++;
-      lastBackupResult = `ok_lean (${Object.keys(snapshot).length} cloud / ${allFiles.length} local, ${Math.round(backupBody.length / 1024)} KB at ${new Date().toISOString()})`;
+      lastBackupResult = `ok (${Object.keys(snapshot).length} cloud [pre-keys ${lastBackupComposition[unitId].pre_keys}] / ${allFiles.length} local, ${Math.round(backupBody.length / 1024)} KB at ${new Date().toISOString()})`;
     }
   } catch (err) {
     lastBackupResult = `exception: ${err.message}`;
@@ -1610,7 +1628,7 @@ app.get('/status', (req, res) => {
         fileCount = fs.readdirSync(s.authFolder).length;
       }
     } catch {}
-    summary[id] = { name: s.name, status: s.status, phone: s.phone, auth_files_on_disk: fileCount, reconnect_attempts: s.reconnectAttempts || 0, minutos_sem_receber: s.lastInboundAt ? Math.round((Date.now() - s.lastInboundAt) / 60000) : null, surdo_suspeito: !!s.deafAlertedAt };
+    summary[id] = { name: s.name, status: s.status, phone: s.phone, auth_files_on_disk: fileCount, reconnect_attempts: s.reconnectAttempts || 0, minutos_sem_receber: s.lastInboundAt ? Math.round((Date.now() - s.lastInboundAt) / 60000) : null, surdo_suspeito: !!s.deafAlertedAt, backup_composition: lastBackupComposition[id] || null };
   }
   const memMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
   res.json({
