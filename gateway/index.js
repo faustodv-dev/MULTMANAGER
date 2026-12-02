@@ -752,6 +752,8 @@ async function processIncomingMessage(unitId, unitName, fullMsg, sock) {
     return;
   }
 
+  if (!key?.fromMe && sessions[unitId]) sessions[unitId].lastInboundAt = Date.now(); // pulso de recepção p/ o watchdog
+
   const msgId = key?.id;
 
   if (key?.fromMe && msgId && messageObj) {
@@ -1138,6 +1140,8 @@ async function startUnitWhatsApp(unitId, unitName = 'Unidade MULT') {
           session.status = 'connected';
           session.qrCodeBase64 = null;
           session.reconnectAttempts = 0;
+          session.connectedAt = Date.now();
+          session.lastInboundAt = Date.now(); // base do watchdog: evita falso "surdo" logo após conectar
           const rawUserId = sock?.user?.id || '';
           session.phone = rawUserId ? rawUserId.split(':')[0].split('@')[0] : 'Ativo';
           logEvent({ status: 'connection_open', unitId, unitName, phone: session.phone });
@@ -1383,6 +1387,7 @@ async function sendHumanizedMessage(unitId, targetJid, mappedLid, messageText, d
   if (!session || session.status !== 'connected' || !session.sock) {
     throw new Error('Sessão da unidade desconectada.');
   }
+  session.lastOutboundAt = Date.now(); // pulso de envio p/ o watchdog (envia mas não recebe = surdo)
   const sock = session.sock;
 
   const textKey = String(messageText || '').trim().slice(0, 50);
@@ -1605,7 +1610,7 @@ app.get('/status', (req, res) => {
         fileCount = fs.readdirSync(s.authFolder).length;
       }
     } catch {}
-    summary[id] = { name: s.name, status: s.status, phone: s.phone, auth_files_on_disk: fileCount, reconnect_attempts: s.reconnectAttempts || 0 };
+    summary[id] = { name: s.name, status: s.status, phone: s.phone, auth_files_on_disk: fileCount, reconnect_attempts: s.reconnectAttempts || 0, minutos_sem_receber: s.lastInboundAt ? Math.round((Date.now() - s.lastInboundAt) / 60000) : null, surdo_suspeito: !!s.deafAlertedAt };
   }
   const memMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
   res.json({
@@ -1859,6 +1864,29 @@ setInterval(() => {
 
 // Vigia: destrava unidades presas e religa quem ficou "disconnected" sem reconexão agendada
 let watchdogTick = 0;
+// ── Alerta de "unidade surda" (conectada mas sem receber) — avisa o admin por WhatsApp ──────────
+// Default = número do coordenador; a env ALERT_WHATSAPP (números separados por vírgula) sobrepõe.
+const ALERT_WHATSAPP = String(process.env.ALERT_WHATSAPP || '5564992188566')
+  .split(/[,;\s]+/)
+  .map((n) => n.replace(/\D/g, ''))
+  .map((n) => (n && !n.startsWith('55') && (n.length === 10 || n.length === 11) ? `55${n}` : n))
+  .filter((n) => n.length >= 12);
+const DEAF_MINUTES = Math.max(10, parseInt(process.env.DEAF_MINUTES || '90', 10) || 90);
+const ALERT_HORA_INI = Math.max(0, parseInt(process.env.ALERT_HORA_INI || '8', 10) || 0);
+const ALERT_HORA_FIM = Math.min(24, parseInt(process.env.ALERT_HORA_FIM || '20', 10) || 24);
+
+async function enviarAlertaAdmin(texto) {
+  if (!ALERT_WHATSAPP.length) return false;
+  const conectada = Object.values(sessions).find((s) => s && s.status === 'connected' && s.sock);
+  if (!conectada) return false; // nenhuma unidade conectada p/ enviar — só fica no log
+  let ok = false;
+  for (const num of ALERT_WHATSAPP) {
+    try { await conectada.sock.sendMessage(`${num}@s.whatsapp.net`, { text: texto }); ok = true; }
+    catch (e) { logEvent({ status: 'alerta_envio_falhou', erro: String((e && e.message) || e).slice(0, 120) }); }
+  }
+  return ok;
+}
+
 async function sessionWatchdog() {
   if (shuttingDown) return;
   watchdogTick++;
@@ -1872,6 +1900,31 @@ async function sessionWatchdog() {
     } else if (s.status === 'disconnected' && !s.reconnectTimer) {
       logEvent({ status: 'watchdog_reconnect', unitId, unitName: s.name });
       scheduleReconnect(unitId, s.name, s, null);
+    }
+  }
+
+  // ── Detecção de "surdo": conectada, em horário comercial, sem receber há muito tempo. ──
+  // Se está ENVIANDO mas não recebe (dedo-duro clássico do badSession), alerta mais rápido;
+  // se só está quieta, espera o dobro p/ não dar alarme falso em unidade ociosa.
+  const horaBrt = new Date(now - 3 * 3600000).getUTCHours(); // BRT = UTC-3
+  const comercial = horaBrt >= ALERT_HORA_INI && horaBrt < ALERT_HORA_FIM;
+  for (const [unitId, s] of Object.entries(sessions)) {
+    if (!s || s.status !== 'connected') continue;
+    const semReceberMs = now - (s.lastInboundAt || s.connectedAt || now);
+    const enviouRecente = s.lastOutboundAt && now - s.lastOutboundAt < 30 * 60 * 1000;
+    const limiteMs = (enviouRecente ? DEAF_MINUTES : DEAF_MINUTES * 2) * 60 * 1000;
+    const surdo = comercial && semReceberMs > limiteMs;
+    const jaAlertou = s.deafAlertedAt && now - s.deafAlertedAt < 60 * 60 * 1000; // re-alerta a cada 60 min
+    if (surdo && !jaAlertou) {
+      s.deafAlertedAt = now;
+      const min = Math.round(semReceberMs / 60000);
+      logEvent({ status: 'alerta_surdo', unitId, unitName: s.name, minutos_sem_receber: min, enviando: !!enviouRecente });
+      const extra = enviouRecente ? 'Está ENVIANDO mas não recebe (provável badSession).' : 'Confira se está tudo bem.';
+      enviarAlertaAdmin(`⚠️ ALERTA MULT — a unidade *${s.name}* parece SURDA: sem receber mensagens há ${min} min. ${extra}\n\nPara resolver: no celular da unidade, WhatsApp → Aparelhos conectados → desconectar o CRM, e reconectar pelo QR no sistema.`).catch(() => {});
+    } else if (s.deafAlertedAt && semReceberMs < DEAF_MINUTES * 60 * 1000) {
+      s.deafAlertedAt = null;
+      logEvent({ status: 'alerta_surdo_recuperado', unitId, unitName: s.name });
+      enviarAlertaAdmin(`✅ MULT — a unidade *${s.name}* voltou a receber mensagens normalmente.`).catch(() => {});
     }
   }
 
