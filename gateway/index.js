@@ -187,11 +187,26 @@ function logEvent(info) {
 
 
 // ==== WA_VERSION_START
-// Versão do WhatsApp Web usada na conexão. Desde ~30/11/2026 o WhatsApp recusa versões antigas, e
-// fetchLatestBaileysVersion() só lê uma constante do repositório do Baileys (pode devolver uma versão já recusada).
-// fetchLatestWaWebVersion() consulta a versão atual do WhatsApp Web. Se ela não existir/falhar, cai na função antiga.
-let lastWaVersion = null; // { version, source, at } — aparece em /status
-let waVersionCache = null; // { version, source, until }
+// Versão do WhatsApp Web anunciada na conexão. Desde ~30/11/2026 o WhatsApp recusa versões antigas.
+// fetchLatestWaWebVersion() dá a versão atual do WhatsApp Web; quando falha (ex.: 429/Too Many Requests
+// pelo IP compartilhado do Render Free), caímos nesta ordem: última versão-web boa já vista nesta
+// instância -> PISO fixo recente conhecido -> a maior entre piso e a constante do Baileys. Assim sempre
+// anunciamos uma versão aceita e, ao tomar 429, recuamos (backoff) em vez de bombardear o endpoint.
+const WA_VERSION_PISO = [2, 3000, 1056491763]; // versão aceita em 02/12/2026 (último recurso seguro)
+let lastWaVersion = null;   // { version, source, at, ... } — aparece em /status
+let waVersionCache = null;  // { version, source, until }
+let ultimaWebBoa = null;    // última versão vinda de whatsapp_web (segura entre reconexões da mesma instância)
+let waWeb429Ate = 0;        // enquanto Date.now() < isto, nem tenta a web (backoff anti rate-limit)
+
+function waVersionMaisNova(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  for (let i = 0; i < 3; i++) {
+    const x = Number(a[i] || 0), y = Number(b[i] || 0);
+    if (x !== y) return x > y ? a : b;
+  }
+  return a;
+}
 
 async function resolveWaVersion() {
   const nowMs = Date.now();
@@ -203,34 +218,55 @@ async function resolveWaVersion() {
 
   let out = null;
   let webError = null;
-  if (typeof BaileysNs.fetchLatestWaWebVersion === 'function') {
+  if (typeof BaileysNs.fetchLatestWaWebVersion !== 'function') {
+    webError = 'funcao_indisponivel_nesta_versao_do_baileys';
+  } else if (nowMs < waWeb429Ate) {
+    webError = 'em_backoff_de_rate_limit';
+  } else {
     try {
       const r = await withTimeout(BaileysNs.fetchLatestWaWebVersion({}), 10000);
       if (r && valid(r.version) && r.isLatest !== false && !r.error) {
-        out = { version: r.version.map(Number), source: 'whatsapp_web', ttl: 20 * 60 * 1000 };
+        ultimaWebBoa = r.version.map(Number);
+        out = { version: ultimaWebBoa, source: 'whatsapp_web', ttl: 30 * 60 * 1000 };
       } else {
-        webError = r && r.error ? String(r.error.message || r.error).slice(0, 120) : 'resposta_sem_versao_atual';
+        webError = r && r.error ? String(r.error.message || r.error).slice(0, 160) : 'resposta_sem_versao_atual';
       }
     } catch (e) {
-      webError = String(e && e.message ? e.message : e).slice(0, 120);
+      webError = String(e && e.message ? e.message : e).slice(0, 160);
     }
-  } else {
-    webError = 'funcao_indisponivel_nesta_versao_do_baileys';
+    // 429 / Too Many Requests: recua 30 min antes de tentar a web de novo (mata o espiral de rate-limit)
+    if (!out && webError && /429|too many requests/i.test(webError)) {
+      waWeb429Ate = nowMs + 30 * 60 * 1000;
+    }
   }
 
   let constError = null;
+  if (!out && ultimaWebBoa) {
+    out = { version: ultimaWebBoa, source: 'ultima_web_boa', ttl: 15 * 60 * 1000 };
+  }
   if (!out) {
+    let base = [...WA_VERSION_PISO];
+    let src = 'piso_fixo';
     try {
       const r = await withTimeout(fetchLatestBaileysVersion(), 10000);
-      if (r && valid(r.version)) out = { version: r.version.map(Number), source: 'baileys_constante', ttl: 60 * 1000 };
+      if (r && valid(r.version)) {
+        const c = r.version.map(Number);
+        if (waVersionMaisNova(c, base) === c) { base = c; src = 'baileys_constante'; } // usa a constante só se for MAIS NOVA que o piso
+      }
     } catch (e) {
-      constError = String(e && e.message ? e.message : e).slice(0, 120);
+      constError = String(e && e.message ? e.message : e).slice(0, 160);
     }
+    out = { version: base, source: src, ttl: 15 * 60 * 1000 };
   }
-  if (!out) out = { version: null, source: 'embutida_no_baileys', ttl: 60 * 1000 };
 
   waVersionCache = { ...out, until: nowMs + out.ttl };
-  lastWaVersion = { version: out.version ? out.version.join('.') : null, source: out.source, at: new Date(nowMs).toISOString() };
+  lastWaVersion = {
+    version: out.version ? out.version.join('.') : null,
+    source: out.source,
+    at: new Date(nowMs).toISOString(),
+    web_backoff_ate: waWeb429Ate > nowMs ? new Date(waWeb429Ate).toISOString() : null,
+    ultima_web_boa: ultimaWebBoa ? ultimaWebBoa.join('.') : null
+  };
   logEvent({ status: 'wa_version_resolved', version: lastWaVersion.version, source: out.source, web_error: webError, const_error: constError });
   return waVersionCache;
 }
