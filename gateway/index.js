@@ -1005,6 +1005,11 @@ async function startUnitWhatsApp(unitId, unitName = 'Unidade MULT') {
 
   const authFolder = `./auth_info_${unitId}`;
   const prevAttempts = existing?.reconnectAttempts || 0;
+  // v12: relogios do watchdog de surdez SOBREVIVEM a recriacao da sessao. Sem isso, cada
+  // reconexao (~50min) zerava o relogio e o alerta de "surdo" nunca cruzava o limite.
+  const prevLastInboundAt = existing?.lastInboundAt || null;
+  const prevLastOutboundAt = existing?.lastOutboundAt || null;
+  const prevDeafAlertedAt = existing?.deafAlertedAt || null;
 
   if (existing) {
     existing.superseded = true;
@@ -1025,7 +1030,11 @@ async function startUnitWhatsApp(unitId, unitName = 'Unidade MULT') {
     startedAt: Date.now(),
     reconnectAttempts: prevAttempts,
     reconnectTimer: null,
-    superseded: false
+    superseded: false,
+    // v12: continuidade do watchdog entre reconexoes (nao mascara surdez)
+    lastInboundAt: prevLastInboundAt,
+    lastOutboundAt: prevLastOutboundAt,
+    deafAlertedAt: prevDeafAlertedAt
   };
 
   const session = sessions[unitId];
@@ -1181,7 +1190,10 @@ async function startUnitWhatsApp(unitId, unitName = 'Unidade MULT') {
           session.qrCodeBase64 = null;
           session.reconnectAttempts = 0;
           session.connectedAt = Date.now();
-          session.lastInboundAt = Date.now(); // base do watchdog: evita falso "surdo" logo após conectar
+          // v12: NAO zera o relogio aqui. Se fosse Date.now() a cada 'open', as reconexoes de
+          // ~50min reiniciavam o contador e o alerta de surdez nunca disparava (caso real 03/12).
+          // So semeia no 1o connect da sessao (quando ainda nao herdou um relogio real).
+          if (!session.lastInboundAt) session.lastInboundAt = Date.now();
           const rawUserId = sock?.user?.id || '';
           session.phone = rawUserId ? rawUserId.split(':')[0].split('@')[0] : 'Ativo';
           logEvent({ status: 'connection_open', unitId, unitName, phone: session.phone });
