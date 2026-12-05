@@ -15,6 +15,22 @@ import pino from 'pino';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { createRequire } from 'module';
+
+// Versão da lib Baileys instalada (resolvida 1x no boot, só leitura). Exposta no /status
+// para sabermos qual versão roda DE FATO — o package.json usa "latest", então sem isso
+// (ou sem Shell no Render) ninguém sabe a versão. Nao afeta a conexao de forma alguma.
+const requireCjs = createRequire(import.meta.url);
+let baileysLibVersion = 'desconhecida';
+try {
+  baileysLibVersion = requireCjs('@whiskeysockets/baileys/package.json').version || 'desconhecida';
+} catch {
+  try {
+    baileysLibVersion = JSON.parse(
+      fs.readFileSync(path.join(process.cwd(), 'node_modules/@whiskeysockets/baileys/package.json'), 'utf-8')
+    ).version || 'desconhecida';
+  } catch {}
+}
 
 const app = express();
 app.use(cors());
@@ -1640,6 +1656,7 @@ app.get('/status', (req, res) => {
   res.json({
     engine: 'native_multifile_v10_strict_unit_isolation',
     memory_rss_mb: `${memMb} MB`,
+    baileys_version: baileysLibVersion,
     wa_version: lastWaVersion,
     lid_mappings_in_memory: lidToPhoneMap.size,
     last_cloud_backup: lastBackupResult,
