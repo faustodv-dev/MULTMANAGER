@@ -1215,20 +1215,41 @@ async function startUnitWhatsApp(unitId, unitName = 'Unidade MULT') {
       }
 
       if (m.type !== 'notify' && m.type !== 'append') return;
+      // v12: RECUPERACAO DE MENSAGENS ATRASADAS (backlog pos-queda). Antes descartava tudo >60s,
+      // entao o que chegava enquanto a unidade esteve surda/offline se PERDIA. Agora recupera ate
+      // 24h de atraso. Seguro porque: (1) o CRM deduplica por (unit_id, wa_message_id) -> reprocessar
+      // o que ja foi tratado vira "duplicada" e NAO aciona a IA; (2) grupos/status/canais ja sao
+      // filtrados dentro do processIncomingMessage. Teto por lote evita enxurrada num backlog enorme.
+      const nowSec = Math.floor(Date.now() / 1000);
+      const RECUP_MAX_IDADE_S = 24 * 3600; // recupera atrasadas de ate 24h
+      const RECUP_TETO_LOTE = 30;          // no maximo 30 atrasadas por lote (evita enxurrada/IA em massa)
+      let recuperadas = 0;
       for (const msg of m.messages) {
         const msgTimestamp = Number(msg.messageTimestamp || 0);
-        const nowSec = Math.floor(Date.now() / 1000);
-        if (msgTimestamp > 0 && (nowSec - msgTimestamp) > 60) {
-          if (msg.key?.fromMe) {
-            markContactAsHumanActive(msg.key?.senderPn, msg.key?.remoteJid);
-          }
+        const idadeSec = msgTimestamp > 0 ? nowSec - msgTimestamp : 0;
+
+        // atrasada demais (>24h): nao recupera (ruido de historico antigo); so marca humano se do proprio celular
+        if (idadeSec > RECUP_MAX_IDADE_S) {
+          if (msg.key?.fromMe) markContactAsHumanActive(msg.key?.senderPn, msg.key?.remoteJid);
           continue;
+        }
+        // atrasada (60s–24h): backlog de reconexao. Recupera respeitando o teto do lote.
+        if (idadeSec > 60) {
+          if (recuperadas >= RECUP_TETO_LOTE) {
+            if (msg.key?.fromMe) markContactAsHumanActive(msg.key?.senderPn, msg.key?.remoteJid);
+            continue;
+          }
+          recuperadas++;
+          logEvent({ status: 'mensagem_atrasada_recuperada', unitId, unitName, idade_s: idadeSec });
         }
         try {
           await processIncomingMessage(unitId, unitName, msg, sock);
         } catch (procErr) {
           logEvent({ status: 'process_message_error', unitId, error: procErr.message });
         }
+      }
+      if (recuperadas >= RECUP_TETO_LOTE) {
+        logEvent({ status: 'recuperacao_atrasadas_teto_atingido', unitId, unitName, teto: RECUP_TETO_LOTE });
       }
     });
 
