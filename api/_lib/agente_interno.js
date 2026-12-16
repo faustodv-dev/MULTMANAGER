@@ -101,7 +101,7 @@ function ferramentas(unitId, chaves) {
       descricao: 'Busca nos MANUAIS internos da empresa trechos que respondam a uma pergunta (metodologia, regras, procedimentos, oratória, certificados, cronograma etc.). Responda SÓ com base nos trechos retornados, citando o manual e a seção. Se não vier nada relevante, diga que não encontrou no manual.',
       parametros: { type: 'object', properties: { pergunta: { type: 'string', description: 'a pergunta do colaborador, em linguagem natural' } }, required: ['pergunta'] },
       executar: async ({ pergunta }) => {
-        const emb = await embutir(String(pergunta || ''), { chave: chaves?.gemini, unitId }).catch(() => null);
+        const emb = await embutir(String(pergunta || ''), { chave: chaves?.gemini, unitId, taskType: 'RETRIEVAL_QUERY' }).catch(() => null);
         if (!emb) return { erro: 'falha_busca', mensagem: 'Não consegui pesquisar agora.' };
         const { data, error } = await supabase.rpc('match_manuais', { query_embedding: emb, match_count: 6 });
         if (error) return { erro: 'falha_busca', mensagem: error.message };

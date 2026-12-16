@@ -86,29 +86,41 @@ export async function transcrever({ base64, mime, chave, unitId, conversaId }) {
   return conteudo.parts.map((p) => p.text || '').join('').trim();
 }
 
-// Embeddings (base de conhecimento da MIA). text-embedding-004 = 768 dims (bate com vector(768)).
-const EMBED_MODELO = 'text-embedding-004';
+// Embeddings (base de conhecimento da MIA). Dimensão 768 (bate com vector(768) da manuais_kb).
+// text-embedding-004 foi descontinuado -> usamos gemini-embedding-001; fallback por robustez.
+const EMBED_MODELOS = ['gemini-embedding-001', 'text-embedding-005', 'text-embedding-004'];
+const EMBED_DIM = 768;
 
-/** Gera o embedding de um texto via Gemini. Retorna string no formato pgvector "[...]". */
-export async function embutir(texto, { chave, unitId } = {}) {
+/**
+ * Gera o embedding de um texto via Gemini. Retorna string no formato pgvector "[...]".
+ * taskType: RETRIEVAL_DOCUMENT ao indexar, RETRIEVAL_QUERY ao buscar.
+ */
+export async function embutir(texto, { chave, unitId, taskType = 'RETRIEVAL_DOCUMENT' } = {}) {
   const k = chave || CFG.geminiKey;
   if (!k) throw new Error('sem_chave_ia');
-  const t0 = Date.now();
-  const r = await fetch(`${GEMINI}/${EMBED_MODELO}:embedContent`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': k },
-    body: JSON.stringify({ content: { parts: [{ text: String(texto || '').slice(0, 8000) }] } }),
-    signal: AbortSignal.timeout(15000)
-  });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) {
-    await registrar('ia', 'embedding', false, { unitId, duracaoMs: Date.now() - t0, detalhe: { erro: j?.error?.message || r.status } });
-    throw new Error(j?.error?.message || `embed_http_${r.status}`);
+  const txt = String(texto || '').slice(0, 8000);
+  let ultimoErro;
+  for (const modelo of EMBED_MODELOS) {
+    const t0 = Date.now();
+    try {
+      const r = await fetch(`${GEMINI}/${modelo}:embedContent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': k },
+        body: JSON.stringify({ model: `models/${modelo}`, content: { parts: [{ text: txt }] }, taskType, outputDimensionality: EMBED_DIM }),
+        signal: AbortSignal.timeout(15000)
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j?.error?.message || `embed_http_${r.status}`);
+      const vals = j?.embedding?.values;
+      if (!Array.isArray(vals) || !vals.length) throw new Error('embed_vazio');
+      await registrar('ia', 'embedding', true, { unitId, duracaoMs: Date.now() - t0, detalhe: { modelo } });
+      return '[' + vals.join(',') + ']';
+    } catch (e) {
+      ultimoErro = e;
+      await registrar('ia', 'embedding', false, { unitId, duracaoMs: Date.now() - t0, detalhe: { modelo, erro: e.message } });
+    }
   }
-  const vals = j?.embedding?.values;
-  if (!Array.isArray(vals) || !vals.length) throw new Error('embed_vazio');
-  await registrar('ia', 'embedding', true, { unitId, duracaoMs: Date.now() - t0 });
-  return '[' + vals.join(',') + ']';
+  throw ultimoErro || new Error('embed_indisponivel');
 }
 
 /**
