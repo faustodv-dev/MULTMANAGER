@@ -2,8 +2,10 @@ import { supabase, CFG, usuarioDaRequisicao, podeModulo, lerCorpo, hojeSP, digit
 import { ponte } from './_lib/ponte.js';
 import { rodarSnapshotBi, METRICAS } from './_lib/bi.js';
 import { diarioDoAluno } from './_lib/diario.js';
+import { segredosUnidade } from './_lib/conversa.js';
+import { atenderInterno } from './_lib/agente_interno.js';
 
-export const config = { maxDuration: 30 };
+export const config = { maxDuration: 60 };
 
 const DEPARTAMENTOS = ['financeiro', 'pedagogico', 'encaminhamento'];
 
@@ -464,6 +466,21 @@ export default async function handler(req, res) {
       const r = await diarioDoAluno(unitId, cod);
       return res.status(200).json({ ok: true, ...r });
     } catch (e) { return res.status(500).json({ erro: 'erro', mensagem: e.message }); }
+  }
+
+  // Agente interno de IA (chat da equipe): lança informativo nas ocorrências via ponte.
+  // Mesmo nível de permissão do lançamento pedagógico (módulo 'pedagogico').
+  if (acao === 'agente_interno') {
+    if (!podeModulo(eu, unitId, 'pedagogico')) return res.status(403).json({ erro: 'sem_permissao' });
+    try {
+      const chaves = await segredosUnidade(unitId);
+      const r = await atenderInterno({ unitId, chaves, mensagens: b.mensagens, unidadeNome: unitId });
+      await registrar('agente_interno', 'mensagem', true, { unitId, detalhe: { usuario: eu.id, ferramentas: (r.chamadas || []).map((c) => c.nome) } });
+      return res.status(200).json({ ok: true, texto: r.texto, chamadas: r.chamadas });
+    } catch (e) {
+      await registrar('agente_interno', 'mensagem', false, { unitId, detalhe: { usuario: eu.id, erro: e.message } });
+      return res.status(500).json({ erro: 'erro', mensagem: e.message });
+    }
   }
 
   // BI de Metas: leitura p/ admin/master (admin vê a sua unidade); escrita só master.

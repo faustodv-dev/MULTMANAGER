@@ -4,6 +4,7 @@ import { MessageCircle, Receipt, Users, Building2, LogOut, FlaskConical, Banknot
 import { useAuth } from "@/lib/auth";
 import { supabase } from "@/lib/supabase";
 import { CentralNovidades } from "@/components/CentralNovidades";
+import { AgenteInterno } from "@/components/AgenteInterno";
 import { cn } from "@/lib/utils";
 
 const PAPEL: Record<string, string> = { master: "Master geral", admin: "Administrador", colaborador: "Colaborador" };
@@ -94,6 +95,7 @@ export default function Layout({ children }: { children: ReactNode }) {
         </header>
         <div className="min-h-0 flex-1 overflow-hidden">{children}</div>
       </main>
+      <AgenteInterno />
     </div>
   );
 }

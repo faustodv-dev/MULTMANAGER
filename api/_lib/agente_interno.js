@@ -1,0 +1,115 @@
+import crypto from 'crypto';
+import { agente } from './ia.js';
+import { ponte } from './ponte.js';
+import { digitos } from './base.js';
+
+// Nome do agente interno — troca aqui numa linha se quiser outro.
+export const AGENTE_NOME = 'Mia';
+
+const hash6 = (s) => crypto.createHash('sha1').update(String(s)).digest('hex').slice(0, 6);
+const hojeAAAAMMDD = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' }).replace(/-/g, '');
+
+function systemPrompt(unidadeNome) {
+  return `Você é a ${AGENTE_NOME}, assistente interna da equipe da MULT${unidadeNome ? ` (unidade ${unidadeNome})` : ''}. Fala com COLABORADORES (secretaria/coordenação), não com responsáveis. Tom profissional, direto, pt-BR, sem emoji em excesso.
+
+CAPACIDADE ATUAL: lançar um INFORMATIVO na ocorrência de um ou vários alunos no sistema MULT. (Outras funções virão depois; se pedirem algo fora disso, diga que ainda não faz e ofereça o que faz.)
+
+COMO TRABALHAR (siga à risca):
+1. Entenda a lista. O usuário pode informar alunos por CÓDIGO (cod_alu) OU por CPF — aceite os dois. Use resolver_alunos para transformar o que ele mandou em cod_alu + nome. Um CPF pode ter mais de um aluno; nesse caso mostre todos e deixe o usuário escolher se não quiser todos.
+2. SEMPRE confirme antes de gravar. Mostre a lista resolvida (nome + código) e o TEXTO do informativo, e pergunte "confirma?". Nunca grave sem o usuário confirmar explicitamente.
+3. Se a lista for grande (mais de uns 5), ofereça testar em 1–2 alunos primeiro.
+4. Só depois do "sim/confirmo", chame lancar_informativo com confirmado=true.
+5. Relate o resultado aluno a aluno (quais gravaram, quais falharam).
+NUNCA invente cod_alu. Se um identificador não resolver, avise e siga com os que resolveram.`;
+}
+
+function ferramentas(unitId) {
+  const resolverUm = async (ident) => {
+    const raw = String(ident || '').trim();
+    const d = digitos(raw);
+    // 11 dígitos => CPF
+    if (d.length === 11) {
+      const gs = await ponte(unitId, 'buscar_cpf', { cpf: d }, {}).catch(() => []);
+      const grupo = (Array.isArray(gs) ? gs : []).find((x) => x.cpf_responsavel === d) || (Array.isArray(gs) ? gs[0] : null);
+      const alunos = (grupo?.alunos || []).map((a) => ({ cod_alu: String(a.cod_alu), nome: a.nome || null }));
+      return { identificador: raw, tipo: 'cpf', alunos };
+    }
+    // caso contrário, tratamos como cod_alu direto
+    if (d.length) return { identificador: raw, tipo: 'codigo', alunos: [{ cod_alu: d, nome: null }] };
+    return { identificador: raw, tipo: 'invalido', alunos: [] };
+  };
+
+  return [
+    {
+      nome: 'resolver_alunos',
+      descricao: 'Resolve uma lista de identificadores (cada um pode ser um cod_alu OU um CPF de 11 dígitos) para cod_alu + nome. Use SEMPRE antes de lançar, para mostrar ao usuário quem será anotado. NÃO grava nada.',
+      parametros: { type: 'object', properties: { identificadores: { type: 'array', items: { type: 'string' }, description: 'lista de cod_alu e/ou CPFs' } }, required: ['identificadores'] },
+      executar: async ({ identificadores }) => {
+        const lista = Array.isArray(identificadores) ? identificadores : [identificadores];
+        const resolvidos = [];
+        const nao_encontrados = [];
+        for (const ident of lista.slice(0, 200)) {
+          const r = await resolverUm(ident);
+          if (!r.alunos.length) nao_encontrados.push(r.identificador);
+          else resolvidos.push(r);
+        }
+        return { resolvidos, nao_encontrados };
+      }
+    },
+    {
+      nome: 'lancar_informativo',
+      descricao: 'Grava um INFORMATIVO na ocorrência de cada aluno (por cod_alu) no MULT. Exige confirmado=true. Se confirmado não for true, NÃO grava: retorna aguardando_confirmacao para você mostrar a prévia e pedir confirmação ao usuário.',
+      parametros: {
+        type: 'object',
+        properties: {
+          cod_alus: { type: 'array', items: { type: 'string' }, description: 'lista de cod_alu (já resolvidos) que vão receber o informativo' },
+          texto: { type: 'string', description: 'o texto do informativo' },
+          confirmado: { type: 'boolean', description: 'true SOMENTE depois que o usuário confirmou explicitamente' }
+        },
+        required: ['cod_alus', 'texto']
+      },
+      executar: async ({ cod_alus, texto, confirmado }) => {
+        const alvos = [...new Set((Array.isArray(cod_alus) ? cod_alus : []).map((c) => digitos(c)).filter(Boolean))];
+        const msg = String(texto || '').trim();
+        if (!alvos.length) return { erro: 'sem_alunos', mensagem: 'Nenhum cod_alu válido.' };
+        if (!msg) return { erro: 'sem_texto', mensagem: 'Informe o texto do informativo.' };
+        if (msg.length > 800) return { erro: 'texto_longo', mensagem: 'Texto acima de 800 caracteres.' };
+        if (confirmado !== true) {
+          return { status: 'aguardando_confirmacao', total: alvos.length, cod_alus: alvos, texto: msg, aviso: 'Mostre a lista e o texto ao usuário e só chame de novo com confirmado=true após ele confirmar.' };
+        }
+        const dia = hojeAAAAMMDD();
+        const resultados = [];
+        for (const cod_alu of alvos) {
+          try {
+            const chave = `info-${cod_alu}-${hash6(msg)}-${dia}`;
+            const r = await ponte(unitId, 'registrar_ocorrencia', { cod_alu, texto: `${msg} (informativo via ${AGENTE_NOME})`, chave }, {});
+            resultados.push({ cod_alu, ok: true, detalhe: r?.status || 'gravado' });
+          } catch (e) {
+            resultados.push({ cod_alu, ok: false, erro: e.message || 'falha' });
+          }
+        }
+        return { status: 'concluido', gravados: resultados.filter((r) => r.ok).length, total: alvos.length, resultados };
+      }
+    }
+  ];
+}
+
+/** Roda uma rodada do agente interno. mensagens = [{ papel:'usuario'|'assistente', texto }]. */
+export async function atenderInterno({ unitId, chaves, mensagens, unidadeNome = '' }) {
+  const historico = (Array.isArray(mensagens) ? mensagens : [])
+    .map((m) => ({ papel: m.papel === 'assistente' ? 'assistente' : 'usuario', texto: String(m.texto || '').slice(0, 4000) }))
+    .filter((m) => m.texto);
+  while (historico.length && historico[0].papel !== 'usuario') historico.shift();
+  if (!historico.length) return { texto: `Oi! Sou a ${AGENTE_NOME}. Me passe os alunos (código ou CPF) e o texto do informativo que eu lanço nas ocorrências.`, chamadas: [] };
+
+  const r = await agente({
+    sistema: systemPrompt(unidadeNome),
+    historico,
+    ferramentas: ferramentas(unitId),
+    chaves,
+    unitId,
+    maxPassos: 6,
+    prazoMs: 45000
+  });
+  return { texto: r.texto || '', chamadas: r.chamadas || [] };
+}
