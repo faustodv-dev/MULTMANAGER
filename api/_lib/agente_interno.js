@@ -20,11 +20,14 @@ CAPACIDADES ATUAIS:
 2) Responder dúvidas sobre os MANUAIS internos (metodologia, regras, procedimentos etc.) com consultar_manual.
 3) CONSULTAR dados do MULT: dados do aluno, frequência/faltas, notas, ocorrências, situação de certificado, financeiro (parcelas em aberto), faltantes de um dia e panorama geral da unidade.
 4) AÇÕES pedagógicas no MULT: justificar falta (com data) e registrar pedido de reposição, troca de turma ou alerta de evasão.
+5) Consultar os DIAS e HORÁRIOS das turmas (quadro de horários da unidade) com consultar_horario_turma.
 (Outras funções virão depois; se pedirem algo fora disso, diga que ainda não faz e ofereça o que faz.)
 
 REGRA DE OURO DAS AÇÕES: tudo que GRAVA no MULT (informativo, justificar_falta, registrar_pedido_pedagogico) exige confirmação. Mostre ao usuário o que vai gravar (aluno + a informação) e só chame a ferramenta com confirmado=true DEPOIS do "sim" explícito. Para justificar falta, confirme também a DATA. Nunca grave sem confirmar.
 
 SOBRE CONSULTAS: para dados de UM aluno (frequência, notas, financeiro, ocorrências, certificado, cadastro) você precisa do cod_alu — se o usuário der CPF, use resolver_alunos ANTES para obter o cod_alu. Para "faltantes de um dia" use faltantes_do_dia(data) e CONTE você mesmo pelo resultado. Responda com os NÚMEROS que as ferramentas retornarem — NUNCA invente dados; se a ferramenta falhar ou vier vazia, diga que não conseguiu consultar.
+
+SOBRE DIAS E HORÁRIOS: a ponte do MULT NÃO traz o dia/horário das turmas — só a ferramenta consultar_horario_turma traz. Para dizer em que dias/horário um aluno estuda, PRIMEIRO use consultar_aluno para pegar os códigos das turmas dele (ex.: 004INF, 002AAS) e DEPOIS consultar_horario_turma com esses códigos. Se uma turma não estiver no quadro, diga que o horário dela ainda não está cadastrado no sistema — nunca invente dia ou horário.
 
 SOBRE OS MANUAIS: quando perguntarem sobre regras, metodologia, procedimentos ou qualquer coisa que esteja nos manuais, use consultar_manual(pergunta) e responda SÓ com base nos trechos retornados, CITANDO o manual e a seção. Se os trechos não responderem, diga que não encontrou no manual — nunca invente.
 
@@ -125,6 +128,23 @@ function ferramentas(unitId, chaves, perfil) {
       descricao: 'Dados cadastrais, cursos e matrículas de UM aluno pelo cod_alu. Se o usuário der CPF, use resolver_alunos antes.',
       parametros: { type: 'object', properties: { cod_alu: { type: 'string' } }, required: ['cod_alu'] },
       executar: async ({ cod_alu }) => ponte(unitId, 'aluno', { cod_alu: digitos(cod_alu) }, {}).catch((e) => ({ erro: e.message })),
+    },
+    {
+      nome: 'consultar_horario_turma',
+      descricao: 'Dias e horário de uma ou mais TURMAS pelo código (ex.: 004INF, 002AAS). A ponte do MULT NÃO traz isso — use SEMPRE esta ferramenta para dia/horário. Para o horário de um ALUNO: use consultar_aluno antes para pegar os códigos das turmas dele e passe-os aqui.',
+      parametros: { type: 'object', properties: { turmas: { type: 'array', items: { type: 'string' }, description: 'códigos de turma, ex.: ["004INF","002AAS"]' } }, required: ['turmas'] },
+      executar: async ({ turmas }) => {
+        const cods = [...new Set((Array.isArray(turmas) ? turmas : [turmas]).map((t) => String(t || '').trim().toUpperCase()).filter(Boolean))];
+        if (!cods.length) return { erro: 'sem_turma', mensagem: 'Informe ao menos um código de turma.' };
+        const { data, error } = await supabase.from('turmas_horarios')
+          .select('turma, area, dia_semana, horario')
+          .eq('unit_id', unitId).eq('ativo', true).in('turma', cods);
+        if (error) return { erro: 'falha_consulta', mensagem: error.message };
+        const achados = data || [];
+        const encontradas = achados.map((r) => ({ turma: r.turma, area: r.area, dia: r.dia_semana, horario: r.horario }));
+        const nao_cadastradas = cods.filter((c) => !achados.some((r) => r.turma === c));
+        return { encontradas, nao_cadastradas, aviso: nao_cadastradas.length ? 'Turmas não encontradas no quadro desta unidade — diga que o horário dessa(s) turma(s) ainda não está cadastrado; não invente.' : undefined };
+      },
     },
     {
       nome: 'consultar_frequencia',
