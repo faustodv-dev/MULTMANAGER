@@ -5,6 +5,10 @@ import { diarioDoAluno } from './_lib/diario.js';
 import { segredosUnidade } from './_lib/conversa.js';
 import { atenderInterno } from './_lib/agente_interno.js';
 import { embutir } from './_lib/ia.js';
+import { createRequire } from 'module';
+
+// Carrega o pacote de manuais da MIA (api/_data/manuais_seed.json) de forma compatível com ESM.
+const requireCjs = createRequire(import.meta.url);
 
 export const config = { maxDuration: 60 };
 
@@ -484,12 +488,30 @@ export default async function handler(req, res) {
     }
   }
 
-  // Reindexar base de conhecimento da MIA: gera os embeddings dos trechos ainda sem vetor.
-  // Só master. Processa um lote por chamada (até 50) e devolve quantos faltam.
+  // Sincroniza a base de conhecimento da MIA. Só master. Dois passos:
+  //  1) semeia: insere os manuais do pacote (api/_data/manuais_seed.json) que ainda não estão no banco;
+  //  2) embeda os trechos sem vetor (lote de 50). Devolve inseridos/processados/pendentes.
+  // Idempotente: só insere manual cujo nome ainda não existe (clicar de novo não duplica).
   if (acao === 'kb_reindexar') {
     if (eu.papel !== 'master') return res.status(403).json({ erro: 'sem_permissao' });
     try {
       const chaves = await segredosUnidade(unitId);
+      let inseridos = 0;
+      try {
+        const seed = requireCjs('./_data/manuais_seed.json');
+        const porManual = {};
+        for (const r of (Array.isArray(seed) ? seed : [])) (porManual[r.manual] ||= []).push(r);
+        for (const [manual, trechos] of Object.entries(porManual)) {
+          const { count } = await supabase.from('manuais_kb').select('id', { count: 'exact', head: true }).eq('manual', manual);
+          if (count) continue; // manual já presente — não reinsere
+          for (let i = 0; i < trechos.length; i += 100) {
+            const lote = trechos.slice(i, i + 100).map((t) => ({ manual: t.manual, secao: t.secao, conteudo: t.conteudo }));
+            const { error } = await supabase.from('manuais_kb').insert(lote);
+            if (!error) inseridos += lote.length;
+          }
+        }
+      } catch { /* sem pacote ou falha de leitura: segue só com os embeddings */ }
+
       const { data: linhas } = await supabase.from('manuais_kb').select('id, conteudo').is('embedding', null).limit(50);
       let feitos = 0;
       for (const l of (linhas || [])) {
@@ -500,7 +522,7 @@ export default async function handler(req, res) {
         } catch { /* pula este trecho e segue */ }
       }
       const { count: pendentes } = await supabase.from('manuais_kb').select('id', { count: 'exact', head: true }).is('embedding', null);
-      return res.status(200).json({ ok: true, processados: feitos, pendentes: pendentes ?? 0 });
+      return res.status(200).json({ ok: true, inseridos, processados: feitos, pendentes: pendentes ?? 0 });
     } catch (e) { return res.status(500).json({ erro: 'erro', mensagem: e.message }); }
   }
 
