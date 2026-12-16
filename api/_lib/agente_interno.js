@@ -19,7 +19,10 @@ CAPACIDADES ATUAIS:
 1) Lançar um INFORMATIVO na ocorrência de um ou vários alunos no sistema MULT.
 2) Responder dúvidas sobre os MANUAIS internos (metodologia, regras, procedimentos etc.) com consultar_manual.
 3) CONSULTAR dados do MULT: dados do aluno, frequência/faltas, notas, ocorrências, situação de certificado, financeiro (parcelas em aberto), faltantes de um dia e panorama geral da unidade.
+4) AÇÕES pedagógicas no MULT: justificar falta (com data) e registrar pedido de reposição, troca de turma ou alerta de evasão.
 (Outras funções virão depois; se pedirem algo fora disso, diga que ainda não faz e ofereça o que faz.)
+
+REGRA DE OURO DAS AÇÕES: tudo que GRAVA no MULT (informativo, justificar_falta, registrar_pedido_pedagogico) exige confirmação. Mostre ao usuário o que vai gravar (aluno + a informação) e só chame a ferramenta com confirmado=true DEPOIS do "sim" explícito. Para justificar falta, confirme também a DATA. Nunca grave sem confirmar.
 
 SOBRE CONSULTAS: para dados de UM aluno (frequência, notas, financeiro, ocorrências, certificado, cadastro) você precisa do cod_alu — se o usuário der CPF, use resolver_alunos ANTES para obter o cod_alu. Para "faltantes de um dia" use faltantes_do_dia(data) e CONTE você mesmo pelo resultado. Responda com os NÚMEROS que as ferramentas retornarem — NUNCA invente dados; se a ferramenta falhar ou vier vazia, diga que não conseguiu consultar.
 
@@ -167,6 +170,39 @@ function ferramentas(unitId, chaves, perfil) {
       descricao: 'Panorama/BI geral da unidade (números gerais: alunos, frequência, financeiro). Use para perguntas de visão geral.',
       parametros: { type: 'object', properties: {} },
       executar: async () => ponte(unitId, 'resumo_bi', {}, {}).catch((e) => ({ erro: e.message })),
+    },
+    // ───────── Pacote B: ações pedagógicas (escrita) via ponte, com confirmação ─────────
+    {
+      nome: 'justificar_falta',
+      descricao: 'Registra a JUSTIFICATIVA de uma falta de um aluno no MULT (tipo "Justificativa de falta"). Exige confirmado=true. Antes, confirme com o usuário o aluno e a DATA (AAAA-MM-DD). Se a data ficar vazia, a ponte usa a falta mais recente.',
+      parametros: { type: 'object', properties: { cod_alu: { type: 'string' }, data_falta: { type: 'string', description: 'AAAA-MM-DD da falta; vazio = falta mais recente' }, motivo: { type: 'string' }, confirmado: { type: 'boolean' } }, required: ['cod_alu', 'motivo'] },
+      executar: async ({ cod_alu, data_falta, motivo, confirmado }) => {
+        const cod = digitos(cod_alu); const txt = String(motivo || '').trim();
+        if (!cod) return { erro: 'sem_aluno' };
+        if (!txt) return { erro: 'sem_motivo', mensagem: 'Informe o motivo da justificativa.' };
+        if (confirmado !== true) return { status: 'aguardando_confirmacao', cod_alu: cod, data_falta: data_falta || '(mais recente)', motivo: txt, aviso: 'Confirme aluno e data com o usuário e chame de novo com confirmado=true.' };
+        const chave = `just-${cod}-${hash6(txt)}-${hojeAAAAMMDD()}`;
+        const r = await ponte(unitId, 'justificar_falta', { cod_alu: cod, texto: `${txt} (via ${AGENTE_NOME})`, data_falta: String(data_falta || ''), chave }, {}).catch((e) => ({ erro: e.message }));
+        if (r && r.erro) return { ok: false, erro: r.erro };
+        return { ok: true, status: 'justificada', cod_alu: cod };
+      },
+    },
+    {
+      nome: 'registrar_pedido_pedagogico',
+      descricao: 'Registra uma ocorrência pedagógica no MULT para um aluno. tipo: reposicao, troca_turma ou alerta_evasao. Exige confirmado=true. NÃO agenda reposição — só registra o pedido para a secretaria tratar.',
+      parametros: { type: 'object', properties: { cod_alu: { type: 'string' }, tipo: { type: 'string', enum: ['reposicao', 'troca_turma', 'alerta_evasao'] }, detalhe: { type: 'string', description: 'motivo/resumo do pedido' }, confirmado: { type: 'boolean' } }, required: ['cod_alu', 'tipo', 'detalhe'] },
+      executar: async ({ cod_alu, tipo, detalhe, confirmado }) => {
+        const cod = digitos(cod_alu); const det = String(detalhe || '').trim();
+        const prefixo = { reposicao: 'SOLICITAÇÃO DE REPOSIÇÃO DE AULA', troca_turma: 'SOLICITAÇÃO DE TROCA DE TURMA/HORÁRIO', alerta_evasao: 'ALERTA DE RISCO DE EVASÃO' }[tipo];
+        if (!cod) return { erro: 'sem_aluno' };
+        if (!prefixo) return { erro: 'tipo_invalido', mensagem: 'tipo deve ser reposicao, troca_turma ou alerta_evasao.' };
+        if (!det) return { erro: 'sem_detalhe' };
+        if (confirmado !== true) return { status: 'aguardando_confirmacao', cod_alu: cod, tipo, detalhe: det, aviso: 'Confirme com o usuário e chame de novo com confirmado=true.' };
+        const chave = `oco-${tipo}-${cod}-${hash6(det)}-${hojeAAAAMMDD()}`;
+        const r = await ponte(unitId, 'registrar_ocorrencia', { cod_alu: cod, texto: `${prefixo} (via ${AGENTE_NOME}): ${det}`, chave }, {}).catch((e) => ({ erro: e.message }));
+        if (r && r.erro) return { ok: false, erro: r.erro };
+        return { ok: true, status: 'registrado', tipo, cod_alu: cod };
+      },
     },
   ];
 }
