@@ -1,21 +1,27 @@
 import crypto from 'crypto';
 import { agente, embutir } from './ia.js';
 import { ponte } from './ponte.js';
-import { digitos, supabase } from './base.js';
+import { digitos, supabase, podeModulo } from './base.js';
 
 // Nome do agente interno — troca aqui numa linha se quiser outro.
 export const AGENTE_NOME = 'Mia';
 
 const hash6 = (s) => crypto.createHash('sha1').update(String(s)).digest('hex').slice(0, 6);
-const hojeAAAAMMDD = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' }).replace(/-/g, '');
+const hojeISO = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+const hojeAAAAMMDD = () => hojeISO().replace(/-/g, '');
 
-function systemPrompt(unidadeNome) {
+function systemPrompt(unidadeNome, hoje) {
   return `Você é a ${AGENTE_NOME}, assistente interna da equipe da MULT${unidadeNome ? ` (unidade ${unidadeNome})` : ''}. Fala com COLABORADORES (secretaria/coordenação), não com responsáveis. Tom profissional, direto, pt-BR, sem emoji em excesso.
+
+Hoje é ${hoje} (use para datas relativas como "ontem", "semana passada").
 
 CAPACIDADES ATUAIS:
 1) Lançar um INFORMATIVO na ocorrência de um ou vários alunos no sistema MULT.
-2) Responder dúvidas sobre os MANUAIS internos da empresa (metodologia, regras, procedimentos, oratória, certificados, cronograma etc.) com a ferramenta consultar_manual.
+2) Responder dúvidas sobre os MANUAIS internos (metodologia, regras, procedimentos etc.) com consultar_manual.
+3) CONSULTAR dados do MULT: dados do aluno, frequência/faltas, notas, ocorrências, situação de certificado, financeiro (parcelas em aberto), faltantes de um dia e panorama geral da unidade.
 (Outras funções virão depois; se pedirem algo fora disso, diga que ainda não faz e ofereça o que faz.)
+
+SOBRE CONSULTAS: para dados de UM aluno (frequência, notas, financeiro, ocorrências, certificado, cadastro) você precisa do cod_alu — se o usuário der CPF, use resolver_alunos ANTES para obter o cod_alu. Para "faltantes de um dia" use faltantes_do_dia(data) e CONTE você mesmo pelo resultado. Responda com os NÚMEROS que as ferramentas retornarem — NUNCA invente dados; se a ferramenta falhar ou vier vazia, diga que não conseguiu consultar.
 
 SOBRE OS MANUAIS: quando perguntarem sobre regras, metodologia, procedimentos ou qualquer coisa que esteja nos manuais, use consultar_manual(pergunta) e responda SÓ com base nos trechos retornados, CITANDO o manual e a seção. Se os trechos não responderem, diga que não encontrou no manual — nunca invente.
 
@@ -28,7 +34,7 @@ COMO TRABALHAR o lançamento de informativo (siga à risca):
 NUNCA invente cod_alu. Se um identificador não resolver, avise e siga com os que resolveram.`;
 }
 
-function ferramentas(unitId, chaves) {
+function ferramentas(unitId, chaves, perfil) {
   const resolverUm = async (ident) => {
     const raw = String(ident || '').trim();
     const d = digitos(raw);
@@ -109,22 +115,74 @@ function ferramentas(unitId, chaves) {
         if (!trechos.length) return { trechos: [], aviso: 'Nada relevante encontrado nos manuais — diga ao usuário que não achou isso no manual.' };
         return { trechos };
       }
-    }
+    },
+    // ───────── Pacote A: consultas (leitura) via ponte ─────────
+    {
+      nome: 'consultar_aluno',
+      descricao: 'Dados cadastrais, cursos e matrículas de UM aluno pelo cod_alu. Se o usuário der CPF, use resolver_alunos antes.',
+      parametros: { type: 'object', properties: { cod_alu: { type: 'string' } }, required: ['cod_alu'] },
+      executar: async ({ cod_alu }) => ponte(unitId, 'aluno', { cod_alu: digitos(cod_alu) }, {}).catch((e) => ({ erro: e.message })),
+    },
+    {
+      nome: 'consultar_frequencia',
+      descricao: 'Frequência e faltas de UM aluno pelo cod_alu (as faltas vêm com data).',
+      parametros: { type: 'object', properties: { cod_alu: { type: 'string' } }, required: ['cod_alu'] },
+      executar: async ({ cod_alu }) => ponte(unitId, 'frequencia', { cod_alu: digitos(cod_alu) }, {}).catch((e) => ({ erro: e.message })),
+    },
+    {
+      nome: 'consultar_notas',
+      descricao: 'Notas/boletim de UM aluno pelo cod_alu.',
+      parametros: { type: 'object', properties: { cod_alu: { type: 'string' } }, required: ['cod_alu'] },
+      executar: async ({ cod_alu }) => ponte(unitId, 'nota_listar', { cod_alu: digitos(cod_alu), limite: 50 }, {}).catch((e) => ({ erro: e.message })),
+    },
+    {
+      nome: 'consultar_ocorrencias',
+      descricao: 'Últimas ocorrências (anotações) de UM aluno pelo cod_alu.',
+      parametros: { type: 'object', properties: { cod_alu: { type: 'string' } }, required: ['cod_alu'] },
+      executar: async ({ cod_alu }) => ponte(unitId, 'ocorrencias', { cod_alu: digitos(cod_alu), limite: 15 }, {}).catch((e) => ({ erro: e.message })),
+    },
+    {
+      nome: 'consultar_certificado',
+      descricao: 'Situação do certificado de UM aluno (frequência mínima, elegibilidade) pelo cod_alu.',
+      parametros: { type: 'object', properties: { cod_alu: { type: 'string' } }, required: ['cod_alu'] },
+      executar: async ({ cod_alu }) => ponte(unitId, 'status_certificado', { cod_alu: digitos(cod_alu) }, {}).catch((e) => ({ erro: e.message })),
+    },
+    {
+      nome: 'consultar_financeiro',
+      descricao: 'Parcelas em aberto (inadimplência) de UM aluno pelo cod_alu, com valores e vencimentos. Requer acesso ao módulo financeiro.',
+      parametros: { type: 'object', properties: { cod_alu: { type: 'string' } }, required: ['cod_alu'] },
+      executar: async ({ cod_alu }) => {
+        if (!podeModulo(perfil, unitId, 'financeiro')) return { erro: 'sem_permissao', mensagem: 'Você não tem acesso ao módulo financeiro.' };
+        return ponte(unitId, 'parcelas', { cod_alus: [digitos(cod_alu)], data_referencia: hojeISO() }, {}).catch((e) => ({ erro: e.message }));
+      },
+    },
+    {
+      nome: 'faltantes_do_dia',
+      descricao: 'Lista os alunos que faltaram numa DATA (formato AAAA-MM-DD). Use para "quantos/quais faltaram ontem ou em tal dia" e CONTE você mesmo o total pela lista retornada.',
+      parametros: { type: 'object', properties: { data: { type: 'string', description: 'AAAA-MM-DD' } }, required: ['data'] },
+      executar: async ({ data }) => ponte(unitId, 'faltantes_do_dia', { data: String(data || '') }, {}).catch((e) => ({ erro: e.message })),
+    },
+    {
+      nome: 'resumo_geral',
+      descricao: 'Panorama/BI geral da unidade (números gerais: alunos, frequência, financeiro). Use para perguntas de visão geral.',
+      parametros: { type: 'object', properties: {} },
+      executar: async () => ponte(unitId, 'resumo_bi', {}, {}).catch((e) => ({ erro: e.message })),
+    },
   ];
 }
 
 /** Roda uma rodada do agente interno. mensagens = [{ papel:'usuario'|'assistente', texto }]. */
-export async function atenderInterno({ unitId, chaves, mensagens, unidadeNome = '' }) {
+export async function atenderInterno({ unitId, chaves, mensagens, unidadeNome = '', perfil = null }) {
   const historico = (Array.isArray(mensagens) ? mensagens : [])
     .map((m) => ({ papel: m.papel === 'assistente' ? 'assistente' : 'usuario', texto: String(m.texto || '').slice(0, 4000) }))
     .filter((m) => m.texto);
   while (historico.length && historico[0].papel !== 'usuario') historico.shift();
-  if (!historico.length) return { texto: `Oi! Sou a ${AGENTE_NOME} (Mult IA). Posso lançar informativo nas ocorrências de alunos (por código ou CPF) e responder dúvidas dos manuais internos. Como posso ajudar?`, chamadas: [] };
+  if (!historico.length) return { texto: `Oi! Sou a ${AGENTE_NOME} (Mult IA). Posso consultar o MULT (frequência, notas, financeiro, faltantes do dia, panorama), lançar informativo nas ocorrências e responder dúvidas dos manuais. Como posso ajudar?`, chamadas: [] };
 
   const r = await agente({
-    sistema: systemPrompt(unidadeNome),
+    sistema: systemPrompt(unidadeNome, hojeISO()),
     historico,
-    ferramentas: ferramentas(unitId, chaves),
+    ferramentas: ferramentas(unitId, chaves, perfil),
     chaves,
     unitId,
     maxPassos: 6,

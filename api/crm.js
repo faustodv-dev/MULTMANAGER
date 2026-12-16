@@ -479,7 +479,7 @@ export default async function handler(req, res) {
     if (!podeModulo(eu, unitId, 'pedagogico')) return res.status(403).json({ erro: 'sem_permissao' });
     try {
       const chaves = await segredosUnidade(unitId);
-      const r = await atenderInterno({ unitId, chaves, mensagens: b.mensagens, unidadeNome: unitId });
+      const r = await atenderInterno({ unitId, chaves, mensagens: b.mensagens, unidadeNome: unitId, perfil: eu });
       await registrar('agente_interno', 'mensagem', true, { unitId, detalhe: { usuario: eu.id, ferramentas: (r.chamadas || []).map((c) => c.nome) } });
       return res.status(200).json({ ok: true, texto: r.texto, chamadas: r.chamadas });
     } catch (e) {
