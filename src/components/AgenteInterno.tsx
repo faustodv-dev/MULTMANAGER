@@ -31,12 +31,16 @@ export function AgenteInterno() {
   };
 
   async function reindexar() {
-    setReindex("Reindexando manuais…");
+    setReindex("Sincronizando manuais…");
     try {
-      const r = await api<{ processados: number; pendentes: number }>("crm", { acao: "kb_reindexar" });
-      setReindex(`Base atualizada: ${r.processados} trecho(s) processado(s)${r.pendentes ? `, ${r.pendentes} pendente(s) — clique de novo.` : "."}`);
+      const r = await api<{ inseridos: number; processados: number; pendentes: number }>("crm", { acao: "kb_reindexar" });
+      const partes: string[] = [];
+      if (r.inseridos) partes.push(`+${r.inseridos} trecho(s) novo(s)`);
+      partes.push(`${r.processados} embedding(s)`);
+      partes.push(r.pendentes ? `${r.pendentes} pendente(s) — clique de novo` : "base pronta ✓");
+      setReindex(partes.join(" · "));
     } catch (e: any) {
-      setReindex(`Erro ao reindexar: ${e?.message || "falha"}`);
+      setReindex(`Erro: ${e?.message || "falha"}`);
     }
   }
 
