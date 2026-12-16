@@ -4,6 +4,7 @@ import { rodarSnapshotBi, METRICAS } from './_lib/bi.js';
 import { diarioDoAluno } from './_lib/diario.js';
 import { segredosUnidade } from './_lib/conversa.js';
 import { atenderInterno } from './_lib/agente_interno.js';
+import { embutir } from './_lib/ia.js';
 
 export const config = { maxDuration: 60 };
 
@@ -481,6 +482,26 @@ export default async function handler(req, res) {
       await registrar('agente_interno', 'mensagem', false, { unitId, detalhe: { usuario: eu.id, erro: e.message } });
       return res.status(500).json({ erro: 'erro', mensagem: e.message });
     }
+  }
+
+  // Reindexar base de conhecimento da MIA: gera os embeddings dos trechos ainda sem vetor.
+  // Só master. Processa um lote por chamada (até 50) e devolve quantos faltam.
+  if (acao === 'kb_reindexar') {
+    if (eu.papel !== 'master') return res.status(403).json({ erro: 'sem_permissao' });
+    try {
+      const chaves = await segredosUnidade(unitId);
+      const { data: linhas } = await supabase.from('manuais_kb').select('id, conteudo').is('embedding', null).limit(50);
+      let feitos = 0;
+      for (const l of (linhas || [])) {
+        try {
+          const emb = await embutir(l.conteudo, { chave: chaves.gemini, unitId });
+          await supabase.from('manuais_kb').update({ embedding: emb, atualizado_em: new Date().toISOString() }).eq('id', l.id);
+          feitos++;
+        } catch { /* pula este trecho e segue */ }
+      }
+      const { count: pendentes } = await supabase.from('manuais_kb').select('id', { count: 'exact', head: true }).is('embedding', null);
+      return res.status(200).json({ ok: true, processados: feitos, pendentes: pendentes ?? 0 });
+    } catch (e) { return res.status(500).json({ erro: 'erro', mensagem: e.message }); }
   }
 
   // BI de Metas: leitura p/ admin/master (admin vê a sua unidade); escrita só master.

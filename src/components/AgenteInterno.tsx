@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from "react";
-import { Sparkles, Send, X, Loader2 } from "lucide-react";
+import { Sparkles, Send, X, Loader2, RefreshCw } from "lucide-react";
 import { api } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth";
 import { cn } from "@/lib/utils";
@@ -15,6 +15,7 @@ export function AgenteInterno() {
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [input, setInput] = useState("");
   const [carregando, setCarregando] = useState(false);
+  const [reindex, setReindex] = useState<string | null>(null);
   const fimRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -26,8 +27,18 @@ export function AgenteInterno() {
 
   const saudacao: Msg = {
     papel: "assistente",
-    texto: `Oi! Sou a ${NOME}. Me passe os alunos (código ou CPF) e o texto do informativo que eu lanço nas ocorrências. Sempre te mostro a lista e confirmo com você antes de gravar.`,
+    texto: `Oi! Sou a ${NOME} (Mult IA). Posso lançar informativo nas ocorrências (por código ou CPF — sempre confirmo antes de gravar) e responder dúvidas dos manuais internos. Como posso ajudar?`,
   };
+
+  async function reindexar() {
+    setReindex("Reindexando manuais…");
+    try {
+      const r = await api<{ processados: number; pendentes: number }>("crm", { acao: "kb_reindexar" });
+      setReindex(`Base atualizada: ${r.processados} trecho(s) processado(s)${r.pendentes ? `, ${r.pendentes} pendente(s) — clique de novo.` : "."}`);
+    } catch (e: any) {
+      setReindex(`Erro ao reindexar: ${e?.message || "falha"}`);
+    }
+  }
 
   async function enviar() {
     const texto = input.trim();
@@ -75,10 +86,21 @@ export function AgenteInterno() {
                 <p className="mt-0.5 text-[11px] opacity-80">Assistente interna · informativos</p>
               </div>
             </div>
-            <button onClick={() => setAberto(false)} aria-label="Fechar" className="rounded-md p-1 hover:bg-black/10">
-              <X className="h-5 w-5" />
-            </button>
+            <div className="flex items-center gap-1">
+              {perfil?.papel === "master" && (
+                <button onClick={reindexar} aria-label="Reindexar manuais" title="Reindexar base de manuais da MIA" className="rounded-md p-1 hover:bg-black/10">
+                  <RefreshCw className="h-4 w-4" />
+                </button>
+              )}
+              <button onClick={() => setAberto(false)} aria-label="Fechar" className="rounded-md p-1 hover:bg-black/10">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
           </div>
+
+          {reindex && (
+            <div className="border-b bg-background px-3 py-1.5 text-xs text-muted-foreground">{reindex}</div>
+          )}
 
           <div className="flex-1 space-y-3 overflow-y-auto p-3">
             {lista.map((m, i) => (

@@ -1,7 +1,7 @@
 import crypto from 'crypto';
-import { agente } from './ia.js';
+import { agente, embutir } from './ia.js';
 import { ponte } from './ponte.js';
-import { digitos } from './base.js';
+import { digitos, supabase } from './base.js';
 
 // Nome do agente interno — troca aqui numa linha se quiser outro.
 export const AGENTE_NOME = 'Mia';
@@ -12,9 +12,14 @@ const hojeAAAAMMDD = () => new Date().toLocaleDateString('en-CA', { timeZone: 'A
 function systemPrompt(unidadeNome) {
   return `Você é a ${AGENTE_NOME}, assistente interna da equipe da MULT${unidadeNome ? ` (unidade ${unidadeNome})` : ''}. Fala com COLABORADORES (secretaria/coordenação), não com responsáveis. Tom profissional, direto, pt-BR, sem emoji em excesso.
 
-CAPACIDADE ATUAL: lançar um INFORMATIVO na ocorrência de um ou vários alunos no sistema MULT. (Outras funções virão depois; se pedirem algo fora disso, diga que ainda não faz e ofereça o que faz.)
+CAPACIDADES ATUAIS:
+1) Lançar um INFORMATIVO na ocorrência de um ou vários alunos no sistema MULT.
+2) Responder dúvidas sobre os MANUAIS internos da empresa (metodologia, regras, procedimentos, oratória, certificados, cronograma etc.) com a ferramenta consultar_manual.
+(Outras funções virão depois; se pedirem algo fora disso, diga que ainda não faz e ofereça o que faz.)
 
-COMO TRABALHAR (siga à risca):
+SOBRE OS MANUAIS: quando perguntarem sobre regras, metodologia, procedimentos ou qualquer coisa que esteja nos manuais, use consultar_manual(pergunta) e responda SÓ com base nos trechos retornados, CITANDO o manual e a seção. Se os trechos não responderem, diga que não encontrou no manual — nunca invente.
+
+COMO TRABALHAR o lançamento de informativo (siga à risca):
 1. Entenda a lista. O usuário pode informar alunos por CÓDIGO (cod_alu) OU por CPF — aceite os dois. Use resolver_alunos para transformar o que ele mandou em cod_alu + nome. Um CPF pode ter mais de um aluno; nesse caso mostre todos e deixe o usuário escolher se não quiser todos.
 2. SEMPRE confirme antes de gravar. Mostre a lista resolvida (nome + código) e o TEXTO do informativo, e pergunte "confirma?". Nunca grave sem o usuário confirmar explicitamente.
 3. Se a lista for grande (mais de uns 5), ofereça testar em 1–2 alunos primeiro.
@@ -23,7 +28,7 @@ COMO TRABALHAR (siga à risca):
 NUNCA invente cod_alu. Se um identificador não resolver, avise e siga com os que resolveram.`;
 }
 
-function ferramentas(unitId) {
+function ferramentas(unitId, chaves) {
   const resolverUm = async (ident) => {
     const raw = String(ident || '').trim();
     const d = digitos(raw);
@@ -90,6 +95,20 @@ function ferramentas(unitId) {
         }
         return { status: 'concluido', gravados: resultados.filter((r) => r.ok).length, total: alvos.length, resultados };
       }
+    },
+    {
+      nome: 'consultar_manual',
+      descricao: 'Busca nos MANUAIS internos da empresa trechos que respondam a uma pergunta (metodologia, regras, procedimentos, oratória, certificados, cronograma etc.). Responda SÓ com base nos trechos retornados, citando o manual e a seção. Se não vier nada relevante, diga que não encontrou no manual.',
+      parametros: { type: 'object', properties: { pergunta: { type: 'string', description: 'a pergunta do colaborador, em linguagem natural' } }, required: ['pergunta'] },
+      executar: async ({ pergunta }) => {
+        const emb = await embutir(String(pergunta || ''), { chave: chaves?.gemini, unitId }).catch(() => null);
+        if (!emb) return { erro: 'falha_busca', mensagem: 'Não consegui pesquisar agora.' };
+        const { data, error } = await supabase.rpc('match_manuais', { query_embedding: emb, match_count: 6 });
+        if (error) return { erro: 'falha_busca', mensagem: error.message };
+        const trechos = (data || []).filter((d) => (d.similaridade || 0) > 0.3).map((d) => ({ manual: d.manual, secao: d.secao, conteudo: d.conteudo }));
+        if (!trechos.length) return { trechos: [], aviso: 'Nada relevante encontrado nos manuais — diga ao usuário que não achou isso no manual.' };
+        return { trechos };
+      }
     }
   ];
 }
@@ -100,12 +119,12 @@ export async function atenderInterno({ unitId, chaves, mensagens, unidadeNome = 
     .map((m) => ({ papel: m.papel === 'assistente' ? 'assistente' : 'usuario', texto: String(m.texto || '').slice(0, 4000) }))
     .filter((m) => m.texto);
   while (historico.length && historico[0].papel !== 'usuario') historico.shift();
-  if (!historico.length) return { texto: `Oi! Sou a ${AGENTE_NOME}. Me passe os alunos (código ou CPF) e o texto do informativo que eu lanço nas ocorrências.`, chamadas: [] };
+  if (!historico.length) return { texto: `Oi! Sou a ${AGENTE_NOME} (Mult IA). Posso lançar informativo nas ocorrências de alunos (por código ou CPF) e responder dúvidas dos manuais internos. Como posso ajudar?`, chamadas: [] };
 
   const r = await agente({
     sistema: systemPrompt(unidadeNome),
     historico,
-    ferramentas: ferramentas(unitId),
+    ferramentas: ferramentas(unitId, chaves),
     chaves,
     unitId,
     maxPassos: 6,
