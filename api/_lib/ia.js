@@ -86,6 +86,31 @@ export async function transcrever({ base64, mime, chave, unitId, conversaId }) {
   return conteudo.parts.map((p) => p.text || '').join('').trim();
 }
 
+// Embeddings (base de conhecimento da MIA). text-embedding-004 = 768 dims (bate com vector(768)).
+const EMBED_MODELO = 'text-embedding-004';
+
+/** Gera o embedding de um texto via Gemini. Retorna string no formato pgvector "[...]". */
+export async function embutir(texto, { chave, unitId } = {}) {
+  const k = chave || CFG.geminiKey;
+  if (!k) throw new Error('sem_chave_ia');
+  const t0 = Date.now();
+  const r = await fetch(`${GEMINI}/${EMBED_MODELO}:embedContent`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': k },
+    body: JSON.stringify({ content: { parts: [{ text: String(texto || '').slice(0, 8000) }] } }),
+    signal: AbortSignal.timeout(15000)
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    await registrar('ia', 'embedding', false, { unitId, duracaoMs: Date.now() - t0, detalhe: { erro: j?.error?.message || r.status } });
+    throw new Error(j?.error?.message || `embed_http_${r.status}`);
+  }
+  const vals = j?.embedding?.values;
+  if (!Array.isArray(vals) || !vals.length) throw new Error('embed_vazio');
+  await registrar('ia', 'embedding', true, { unitId, duracaoMs: Date.now() - t0 });
+  return '[' + vals.join(',') + ']';
+}
+
 /**
  * Loop do agente com ferramentas. `ferramentas` = [{ nome, descricao, parametros (JSON Schema), executar(args) }].
  * Usa Gemini; se todos os modelos falharem, usa Groq (formato OpenAI).
