@@ -161,9 +161,18 @@ function ferramentas(unitId, chaves, perfil) {
     },
     {
       nome: 'faltantes_do_dia',
-      descricao: 'Lista os alunos que faltaram numa DATA (formato AAAA-MM-DD). Use para "quantos/quais faltaram ontem ou em tal dia" e CONTE você mesmo o total pela lista retornada.',
+      descricao: 'Faltantes de uma DATA (AAAA-MM-DD). Retorna { data, total, alunos:[{nome, turma, curso, faltas_seguidas, justificada}] }. Use o campo "total" para o número e a lista "alunos" para os nomes.',
       parametros: { type: 'object', properties: { data: { type: 'string', description: 'AAAA-MM-DD' } }, required: ['data'] },
-      executar: async ({ data }) => ponte(unitId, 'faltantes_do_dia', { data: String(data || '') }, {}).catch((e) => ({ erro: e.message })),
+      executar: async ({ data }) => {
+        const r = await ponte(unitId, 'faltantes_do_dia', { data: String(data || '') }, {}).catch((e) => ({ erro: e.message }));
+        if (!Array.isArray(r)) return r; // erro ou formato inesperado
+        // enxuga o payload (o retorno bruto tem ~16 campos por aluno e estoura o contexto da IA)
+        const alunos = r.slice(0, 80).map((a) => ({
+          cod_alu: a.cod_alu, nome: a.nome_aluno, turma: a.turma, curso: a.curso,
+          faltas_seguidas: a.faltas_seguidas, justificada: a.tem_justificativa,
+        }));
+        return { data, total: r.length, mostrando: alunos.length, alunos };
+      },
     },
     {
       nome: 'resumo_geral',
