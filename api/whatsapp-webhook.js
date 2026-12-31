@@ -1,12 +1,39 @@
-import { CFG, igual, faltandoConfig } from './_lib/base.js';
+import { CFG, igual, faltandoConfig, registrar } from './_lib/base.js';
 import { processarEntrada } from './_lib/entrada.js';
 import { flushOcorrenciasEnviadas } from './_lib/ocorrencias.js';
+import { cloudVerificar, cloudExtrairMensagens, cloudUnidadePorPhoneId } from './_lib/whatsapp_cloud.js';
 
 export const config = { maxDuration: 60 };
 
-/** Recebe as mensagens do gateway (Render/Baileys) e responde pelo agente financeiro. */
+/** Recebe as mensagens do gateway (Render/Baileys) E da WhatsApp Cloud API (Meta) e responde pelo agente. */
 export default async function handler(req, res) {
+  // ── WhatsApp Cloud API (Meta): verificação do webhook (GET hub.challenge) ──
+  if (req.method === 'GET') return cloudVerificar(req, res);
+
   if (req.method !== 'POST') return res.status(405).json({ erro: 'metodo' });
+
+  // ── WhatsApp Cloud API (Meta): mensagens recebidas (POST) ──
+  // Payload da Meta: object === 'whatsapp_business_account'. Fluxo próprio, independente do gateway/Baileys.
+  // Responde 200 rápido. Só aciona o agente se a unidade existe E está no transporte 'cloud' (senão é só log).
+  if (req.body && req.body.object === 'whatsapp_business_account') {
+    try {
+      const itens = cloudExtrairMensagens(req.body);
+      for (const it of itens) {
+        const unidade = await cloudUnidadePorPhoneId(it.phoneNumberId);
+        await registrar('wa_cloud', 'inbound', true, {
+          unitId: unidade?.id || null,
+          detalhe: { tipo: it.tipo, de: it.p.phone, resolveu: !!unidade, transporte: unidade?.transporte || null }
+        });
+        if (unidade && unidade.transporte === 'cloud' && it.tipo === 'text' && it.p.message) {
+          await processarEntrada({ unitId: unidade.id, ...it.p }, { canal: 'whatsapp' });
+        }
+        // Fase 2: áudio/imagem/documento (download de mídia) + assinatura X-Hub-Signature-256.
+      }
+    } catch (e) {
+      await registrar('wa_cloud', 'inbound', false, { detalhe: { erro: String(e.message || e).slice(0, 300) } });
+    }
+    return res.status(200).json({ received: true });
+  }
 
   const faltando = faltandoConfig(['supabaseUrl', 'supabaseServiceKey', 'webhookSecret', 'gatewayUrl', 'gatewayKey']);
   if (faltando.length) return res.status(500).json({ erro: 'config_ausente', faltando });

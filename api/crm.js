@@ -5,6 +5,7 @@ import { diarioDoAluno } from './_lib/diario.js';
 import { segredosUnidade } from './_lib/conversa.js';
 import { atenderInterno } from './_lib/agente_interno.js';
 import { embutir } from './_lib/ia.js';
+import { cloudEnviarTemplate } from './_lib/whatsapp_cloud.js';
 import { createRequire } from 'module';
 
 // Carrega o pacote de manuais da MIA (api/_data/manuais_seed.json) de forma compatível com ESM.
@@ -470,6 +471,21 @@ export default async function handler(req, res) {
       if (!cod) return res.status(400).json({ erro: 'sem_codigo', mensagem: 'Código do aluno é obrigatório.' });
       const r = await diarioDoAluno(unitId, cod);
       return res.status(200).json({ ok: true, ...r });
+    } catch (e) { return res.status(500).json({ erro: 'erro', mensagem: e.message }); }
+  }
+
+  // Teste da WhatsApp Cloud API (Meta): envia um template para um número. SÓ master.
+  // Não liga nenhuma unidade nem toca o Baileys — valida o canal oficial em produção com segurança.
+  if (acao === 'wa_cloud_teste') {
+    if (eu.papel !== 'master') return res.status(403).json({ erro: 'sem_permissao' });
+    try {
+      const para = digitos(b.telefone || '');
+      if (para.length < 10) return res.status(400).json({ erro: 'telefone_invalido' });
+      const r = await cloudEnviarTemplate(para, {
+        nome: String(b.template || 'hello_world'),
+        idioma: String(b.idioma || 'en_US')
+      });
+      return res.status(200).json({ ok: r.ok, status: r.status, msgId: r.msgId, erro: r.erro });
     } catch (e) { return res.status(500).json({ erro: 'erro', mensagem: e.message }); }
   }
 
