@@ -1,0 +1,125 @@
+import { supabase, registrar } from './base.js';
+
+// WhatsApp Cloud API (Meta). Transporte oficial, 100% independente do gateway Baileys.
+// Envio: templates (proativo, fora da janela de 24h) e texto livre (dentro da janela de 24h).
+// Recebimento: webhook direto Meta -> Vercel (ver api/whatsapp-webhook.js).
+const GRAPH = 'https://graph.facebook.com';
+
+function cloudCfg() {
+  return {
+    token: process.env.WHATSAPP_TOKEN || '',
+    phoneId: process.env.WHATSAPP_PHONE_NUMBER_ID || '',
+    wabaId: process.env.WHATSAPP_WABA_ID || '',
+    verify: process.env.WHATSAPP_VERIFY_TOKEN || '',
+    version: process.env.WHATSAPP_API_VERSION || 'v23.0'
+  };
+}
+
+export function cloudConfigurado() {
+  const c = cloudCfg();
+  return !!(c.token && c.phoneId);
+}
+
+const soDigitos = (t) => String(t || '').replace(/\D/g, '');
+
+async function graphEnviar(phoneId, payload, { unitId = null, conversaId = null, rotulo = 'enviar' } = {}) {
+  const c = cloudCfg();
+  const pid = phoneId || c.phoneId;
+  const inicio = Date.now();
+  if (!c.token || !pid) {
+    await registrar('wa_cloud', rotulo, false, { unitId, conversaId, detalhe: { erro: 'config_ausente' } });
+    return { ok: false, status: 'erro', erro: 'config_ausente', msgId: null };
+  }
+  try {
+    const r = await fetch(`${GRAPH}/${c.version}/${encodeURIComponent(pid)}/messages`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${c.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', ...payload }),
+      signal: AbortSignal.timeout(20000)
+    });
+    const json = await r.json().catch(() => ({}));
+    const msgId = json?.messages?.[0]?.id || null;
+    const ok = r.ok && !!msgId;
+    await registrar('wa_cloud', rotulo, ok, {
+      unitId, conversaId, duracaoMs: Date.now() - inicio,
+      detalhe: ok ? { msgId } : { http: r.status, erro: json?.error?.message || json?.error?.type || 'falha' }
+    });
+    return { ok, status: ok ? 'sent' : 'erro', msgId, erro: ok ? null : (json?.error?.message || 'falha'), raw: json };
+  } catch (e) {
+    await registrar('wa_cloud', rotulo, false, { unitId, conversaId, duracaoMs: Date.now() - inicio, detalhe: { erro: e.message } });
+    return { ok: false, status: 'erro', erro: e.message, msgId: null };
+  }
+}
+
+/** Texto livre — SÓ válido dentro da janela de 24h (respostas do agente a quem acabou de escrever). */
+export function cloudEnviarTexto(telefone, texto, opts = {}) {
+  return graphEnviar(opts.phoneId, {
+    to: soDigitos(telefone),
+    type: 'text',
+    text: { preview_url: false, body: String(texto || '').slice(0, 4096) }
+  }, { ...opts, rotulo: 'enviar_texto' });
+}
+
+/** Template aprovado — usado para mensagens proativas (réguas) fora da janela de 24h. */
+export function cloudEnviarTemplate(telefone, { nome, idioma = 'pt_BR', componentes = [] }, opts = {}) {
+  const template = { name: String(nome || ''), language: { code: idioma } };
+  if (componentes && componentes.length) template.components = componentes;
+  return graphEnviar(opts.phoneId, { to: soDigitos(telefone), type: 'template', template }, { ...opts, rotulo: 'enviar_template' });
+}
+
+/** Verificação do webhook (GET) que a Meta faz ao assinar: ecoa hub.challenge se o verify_token bater. */
+export function cloudVerificar(req, res) {
+  const c = cloudCfg();
+  const q = req.query || {};
+  const mode = q['hub.mode'];
+  const token = q['hub.verify_token'];
+  const challenge = q['hub.challenge'];
+  if (mode === 'subscribe' && token && c.verify && token === c.verify) {
+    res.setHeader('Content-Type', 'text/plain');
+    return res.status(200).send(String(challenge ?? ''));
+  }
+  return res.status(403).json({ erro: 'verify_falhou' });
+}
+
+/**
+ * Extrai as mensagens recebidas do payload da Meta, já no formato que o processarEntrada espera.
+ * Áudio/imagem/documento ficam marcados (mediaId) para o download de mídia na Fase 2.
+ */
+export function cloudExtrairMensagens(body) {
+  const out = [];
+  for (const entry of (body?.entry || [])) {
+    for (const ch of (entry?.changes || [])) {
+      const v = ch?.value || {};
+      const phoneNumberId = v?.metadata?.phone_number_id || null;
+      const nomes = {};
+      for (const ct of (v?.contacts || [])) nomes[ct?.wa_id] = ct?.profile?.name || null;
+      for (const m of (v?.messages || [])) {
+        const tipo = m?.type;
+        const p = {
+          phone: m?.from,
+          senderName: nomes[m?.from] || null,
+          messageId: m?.id,
+          fromMe: false,
+          message: tipo === 'text' ? (m?.text?.body || '') : ''
+        };
+        if (tipo === 'audio') p.audioMediaId = m?.audio?.id || null;
+        if (tipo === 'image' || tipo === 'document' || tipo === 'video') {
+          p.mediaId = m?.[tipo]?.id || null;
+          p.mediaMimeType = m?.[tipo]?.mime_type || null;
+          p.mediaKind = tipo;
+        }
+        out.push({ wabaId: entry?.id || null, phoneNumberId, tipo, p });
+      }
+    }
+  }
+  return out;
+}
+
+/** Resolve a unidade pelo Phone Number ID que recebeu a mensagem. */
+export async function cloudUnidadePorPhoneId(phoneNumberId) {
+  if (!phoneNumberId) return null;
+  const { data } = await supabase.from('units')
+    .select('id, transporte, wa_phone_number_id')
+    .eq('wa_phone_number_id', String(phoneNumberId)).maybeSingle();
+  return data || null;
+}
