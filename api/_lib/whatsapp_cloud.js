@@ -67,6 +67,22 @@ export function cloudEnviarTemplate(telefone, { nome, idioma = 'pt_BR', componen
   return graphEnviar(opts.phoneId, { to: soDigitos(telefone), type: 'template', template }, { ...opts, rotulo: 'enviar_template' });
 }
 
+/** Baixa uma mídia recebida (áudio/imagem/documento) da Cloud API. Retorna { base64, mime } ou null. */
+export async function cloudBaixarMidia(mediaId) {
+  const c = cloudCfg();
+  if (!mediaId || !c.token) return null;
+  try {
+    const meta = await fetch(`${GRAPH}/${c.version}/${encodeURIComponent(mediaId)}`, {
+      headers: { Authorization: `Bearer ${c.token}` }, signal: AbortSignal.timeout(15000)
+    }).then((r) => r.json()).catch(() => null);
+    if (!meta || !meta.url) return null;
+    const resp = await fetch(meta.url, { headers: { Authorization: `Bearer ${c.token}` }, signal: AbortSignal.timeout(20000) });
+    if (!resp.ok) return null;
+    const buf = Buffer.from(await resp.arrayBuffer());
+    return { base64: buf.toString('base64'), mime: meta.mime_type || resp.headers.get('content-type') || null };
+  } catch { return null; }
+}
+
 /** Verificação do webhook (GET) que a Meta faz ao assinar: ecoa hub.challenge se o verify_token bater. */
 export function cloudVerificar(req, res) {
   const c = cloudCfg();
