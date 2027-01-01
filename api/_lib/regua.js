@@ -149,7 +149,9 @@ async function processarGrupos(unitId, gruposMap, origem, { viaFila = false, hor
       filaItens.push({
         telefone: g.telefone, texto, origem: 'regua_cobranca', categoria: categoriaFila,
         prioridade: 5, agendado_para: agendado, chave: `cob|${g.chave}`,
-        cod_alu: g.cod_alu, alunos: alunosTxt, metadata: { matricula: g.matricula || '', offset: g.passo.offset, valor: g.valor, vencimento: g.vencimento || null }
+        cod_alu: g.cod_alu, alunos: alunosTxt,
+        vars: { responsavel: primeiroNome(g.responsavel) || '', aluno: alunosTxt, vencimento: dataBr(g.vencimento) },
+        metadata: { matricula: g.matricula || '', offset: g.passo.offset, valor: g.valor, vencimento: g.vencimento || null }
       });
       resumo.enviados++;
       registros.push({ ...baseReg, status: 'enfileirado' });

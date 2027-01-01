@@ -159,6 +159,7 @@ export async function processarFaltantesUnidade(unitId, { dataIso = null, forcar
       chave: `falt|${data}|${k}`,
       cod_alu: base.cod_alu,
       alunos: primeiroNome(base.nome_aluno),
+      vars: { aluno: primeiroNome(base.nome_aluno), curso: fMsg.curso },
       metadata: {
         matricula: base.matricula ? String(base.matricula) : '',
         etapa: etapa.id,
