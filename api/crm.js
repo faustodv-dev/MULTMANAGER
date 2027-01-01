@@ -6,7 +6,7 @@ import { segredosUnidade } from './_lib/conversa.js';
 import { atenderInterno } from './_lib/agente_interno.js';
 import { embutir } from './_lib/ia.js';
 import { cloudEnviarTemplate, cloudCriarTemplate } from './_lib/whatsapp_cloud.js';
-import { TEMPLATES_DEF } from './_lib/wa_templates.js';
+import { TEMPLATES_DEF, templatePara } from './_lib/wa_templates.js';
 import { createRequire } from 'module';
 
 // Carrega o pacote de manuais da MIA (api/_data/manuais_seed.json) de forma compatível com ESM.
@@ -497,10 +497,19 @@ export default async function handler(req, res) {
     try {
       const para = digitos(b.telefone || '');
       if (para.length < 10) return res.status(400).json({ erro: 'telefone_invalido' });
-      const r = await cloudEnviarTemplate(para, {
-        nome: String(b.template || 'hello_world'),
-        idioma: String(b.idioma || 'en_US')
-      });
+      // Com categoria -> envia o template REAL da regua (com variaveis), pra validar visualmente.
+      // Sem categoria -> template simples por nome/idioma (ex.: hello_world). Usa o numero do env (teste).
+      let r;
+      if (b.categoria) {
+        const tp = templatePara(String(b.categoria), b.vars || {});
+        if (!tp) return res.status(400).json({ erro: 'categoria_invalida' });
+        r = await cloudEnviarTemplate(para, tp);
+      } else {
+        r = await cloudEnviarTemplate(para, {
+          nome: String(b.template || 'hello_world'),
+          idioma: String(b.idioma || 'en_US')
+        });
+      }
       return res.status(200).json({ ok: r.ok, status: r.status, msgId: r.msgId, erro: r.erro });
     } catch (e) { return res.status(500).json({ erro: 'erro', mensagem: e.message }); }
   }
