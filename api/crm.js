@@ -5,7 +5,7 @@ import { diarioDoAluno } from './_lib/diario.js';
 import { segredosUnidade } from './_lib/conversa.js';
 import { atenderInterno } from './_lib/agente_interno.js';
 import { embutir } from './_lib/ia.js';
-import { cloudEnviarTemplate, cloudCriarTemplate } from './_lib/whatsapp_cloud.js';
+import { cloudEnviarTemplate, cloudCriarTemplate, cloudCfgUnidade } from './_lib/whatsapp_cloud.js';
 import { TEMPLATES_DEF, templatePara } from './_lib/wa_templates.js';
 import { createRequire } from 'module';
 
@@ -480,12 +480,14 @@ export default async function handler(req, res) {
   if (acao === 'wa_templates_criar') {
     if (eu.papel !== 'master') return res.status(403).json({ erro: 'sem_permissao' });
     try {
+      // Multi-Meta: cria na WABA DA UNIDADE (se a unidade tiver credencial própria); senão, na env global.
+      const cfg = await cloudCfgUnidade(unitId);
       const resultados = [];
-      for (const def of TEMPLATES_DEF) resultados.push(await cloudCriarTemplate(def));
+      for (const def of TEMPLATES_DEF) resultados.push(await cloudCriarTemplate(def, cfg));
       const criados = resultados.filter((r) => r.ok && r.status !== 'existente').length;
       const existentes = resultados.filter((r) => r.status === 'existente').length;
       const erros = resultados.filter((r) => !r.ok).map((r) => ({ nome: r.nome, erro: r.erro }));
-      await registrar('wa_cloud', 'criar_templates', erros.length === 0, { detalhe: { criados, existentes, erros: erros.length } });
+      await registrar('wa_cloud', 'criar_templates', erros.length === 0, { unitId, detalhe: { criados, existentes, erros: erros.length } });
       return res.status(200).json({ total: TEMPLATES_DEF.length, criados, existentes, erros });
     } catch (e) { return res.status(500).json({ erro: 'erro', mensagem: e.message }); }
   }
@@ -497,18 +499,20 @@ export default async function handler(req, res) {
     try {
       const para = digitos(b.telefone || '');
       if (para.length < 10) return res.status(400).json({ erro: 'telefone_invalido' });
+      // Multi-Meta: usa a credencial DA UNIDADE (se tiver); senão, a env global.
+      const cfg = await cloudCfgUnidade(unitId);
       // Com categoria -> envia o template REAL da regua (com variaveis), pra validar visualmente.
-      // Sem categoria -> template simples por nome/idioma (ex.: hello_world). Usa o numero do env (teste).
+      // Sem categoria -> template simples por nome/idioma (ex.: hello_world).
       let r;
       if (b.categoria) {
         const tp = templatePara(String(b.categoria), b.vars || {});
         if (!tp) return res.status(400).json({ erro: 'categoria_invalida' });
-        r = await cloudEnviarTemplate(para, tp);
+        r = await cloudEnviarTemplate(para, tp, { cfg, phoneId: cfg.phoneId });
       } else {
         r = await cloudEnviarTemplate(para, {
           nome: String(b.template || 'hello_world'),
           idioma: String(b.idioma || 'en_US')
-        });
+        }, { cfg, phoneId: cfg.phoneId });
       }
       return res.status(200).json({ ok: r.ok, status: r.status, msgId: r.msgId, erro: r.erro });
     } catch (e) { return res.status(500).json({ erro: 'erro', mensagem: e.message }); }
@@ -772,14 +776,23 @@ export default async function handler(req, res) {
     const adminUnidade = eu.papel === 'master' || (eu.papel === 'admin' && eu.unit_id === unitId);
     if (acao === 'segredos_status') {
       if (!adminUnidade) return res.status(403).json({ erro: 'sem_permissao' });
-      const { data } = await supabase.from('unit_secrets').select('asaas_api_key, gemini_api_key, groq_api_key').eq('unit_id', unitId).maybeSingle();
-      return res.status(200).json({ ok: true, status: { asaas: !!data?.asaas_api_key, gemini: !!data?.gemini_api_key, groq: !!data?.groq_api_key } });
+      const { data } = await supabase.from('unit_secrets').select('asaas_api_key, gemini_api_key, groq_api_key, wa_token, wa_waba_id, wa_app_secret, wa_verify_token').eq('unit_id', unitId).maybeSingle();
+      const { data: u } = await supabase.from('units').select('wa_phone_number_id, transporte').eq('id', unitId).maybeSingle();
+      return res.status(200).json({ ok: true, status: {
+        asaas: !!data?.asaas_api_key, gemini: !!data?.gemini_api_key, groq: !!data?.groq_api_key,
+        wa_token: !!data?.wa_token, wa_waba_id: !!data?.wa_waba_id, wa_app_secret: !!data?.wa_app_secret, wa_verify_token: !!data?.wa_verify_token,
+        wa_phone_number_id: u?.wa_phone_number_id || '', transporte: u?.transporte || 'baileys'
+      } });
     }
     if (acao === 'segredos_salvar') {
       if (!adminUnidade) return res.status(403).json({ erro: 'sem_permissao' });
       const limpa = (v) => String(v || '').replace(/[\r\n\s]+/g, '');
       const patch = { unit_id: unitId, updated_at: new Date().toISOString() };
-      for (const [campo, col] of [['asaas', 'asaas_api_key'], ['gemini', 'gemini_api_key'], ['groq', 'groq_api_key']]) {
+      for (const [campo, col] of [
+        ['asaas', 'asaas_api_key'], ['gemini', 'gemini_api_key'], ['groq', 'groq_api_key'],
+        ['wa_token', 'wa_token'], ['wa_waba_id', 'wa_waba_id'], ['wa_app_secret', 'wa_app_secret'],
+        ['wa_verify_token', 'wa_verify_token'], ['wa_api_version', 'wa_api_version']
+      ]) {
         if (typeof b[campo] === 'string' && limpa(b[campo])) patch[col] = limpa(b[campo]);
       }
       // Copia a chave Asaas de outra unidade (server-side, sem expor o valor). Ex.: Aparecida usa a da Rio Verde.
@@ -788,9 +801,14 @@ export default async function handler(req, res) {
         if (fonte?.asaas_api_key) patch.asaas_api_key = fonte.asaas_api_key;
         else return res.status(200).json({ ok: false, erro: 'fonte_sem_asaas', mensagem: 'A unidade de origem não tem chave Asaas.' });
       }
-      if (Object.keys(patch).length <= 2) return res.status(400).json({ erro: 'nada_para_salvar' });
-      const { error } = await supabase.from('unit_secrets').upsert(patch, { onConflict: 'unit_id' });
-      if (error) return res.status(400).json({ erro: 'falha', mensagem: error.message });
+      // phone_number_id vai em units (não é segredo).
+      const phoneId = limpa(b.wa_phone_number_id);
+      if (Object.keys(patch).length <= 2 && !phoneId) return res.status(400).json({ erro: 'nada_para_salvar' });
+      if (Object.keys(patch).length > 2) {
+        const { error } = await supabase.from('unit_secrets').upsert(patch, { onConflict: 'unit_id' });
+        if (error) return res.status(400).json({ erro: 'falha', mensagem: error.message });
+      }
+      if (phoneId) await supabase.from('units').update({ wa_phone_number_id: phoneId }).eq('id', unitId);
       return res.status(200).json({ ok: true });
     }
 

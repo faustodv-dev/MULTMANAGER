@@ -160,10 +160,12 @@ function ChavesUnidade({ unitId }: { unitId: string }) {
   const [status, setStatus] = useState<any>(null);
   const [wa, setWa] = useState<any>(null);
   const [qrAberto, setQrAberto] = useState(false);
-  const [vals, setVals] = useState<any>({ asaas: "", gemini: "", groq: "" });
+  const [vals, setVals] = useState<any>({ asaas: "", gemini: "", groq: "", wa_token: "", wa_waba_id: "", wa_app_secret: "", wa_verify_token: "", wa_phone_number_id: "" });
   const [busy, setBusy] = useState(false);
   const [diag, setDiag] = useState<any>(null);
   const [diagBusy, setDiagBusy] = useState(false);
+  const [tplBusy, setTplBusy] = useState(false);
+  const { perfil } = useAuth();
 
   const testar = async () => {
     setDiagBusy(true);
@@ -188,8 +190,15 @@ function ChavesUnidade({ unitId }: { unitId: string }) {
       const r = await api<any>("crm", { acao: "segredos_salvar", unidade: unitId, ...vals, ...extra });
       if (!r.ok) return toast.error(r.mensagem || r.erro);
       toast.success("Chaves atualizadas.");
-      setVals({ asaas: "", gemini: "", groq: "" }); carregar();
+      setVals({ asaas: "", gemini: "", groq: "", wa_token: "", wa_waba_id: "", wa_app_secret: "", wa_verify_token: "", wa_phone_number_id: "" }); carregar();
     } catch (e: any) { toast.error(e.message); } finally { setBusy(false); }
+  };
+  const criarTpl = async () => {
+    setTplBusy(true);
+    try {
+      const r = await api<any>("crm", { acao: "wa_templates_criar", unidade: unitId });
+      toast.success(`Templates: ${r.criados} criado(s) · ${r.existentes} já existia(m)${r.erros?.length ? ` · ${r.erros.length} erro(s)` : ""}`);
+    } catch (e: any) { toast.error(e.message); } finally { setTplBusy(false); }
   };
   const Bolinha = ({ ok }: { ok: boolean }) => <span className={`inline-block h-2 w-2 rounded-full ${ok ? "bg-emerald-500" : "bg-stone-300"}`} />;
 
@@ -216,6 +225,25 @@ function ChavesUnidade({ unitId }: { unitId: string }) {
             {unitId !== "rio_verde" && (
               <Button size="sm" variant="outline" onClick={() => salvar({ copiar_asaas_de: "rio_verde" })} disabled={busy}>Usar Asaas da Rio Verde</Button>
             )}
+          </div>
+          <div className="space-y-2 border-t pt-3">
+            <div className="text-xs font-medium">WhatsApp Cloud (Meta) — multi-conta
+              {status && <span className="ml-1 font-normal text-muted-foreground">· transporte: <b>{status.transporte}</b>{status.wa_phone_number_id ? " · phone_id ✓" : ""}</span>}
+            </div>
+            <p className="text-[11px] text-muted-foreground">Credenciais da conta Meta desta unidade. Vazio = usa a conta global (env). Nunca são exibidas.</p>
+            <div className="grid gap-2 md:grid-cols-2">
+              <div><Label className="text-xs">Token (System User) {status?.wa_token ? "✓" : ""}</Label><Input type="password" placeholder="EAAG..." value={vals.wa_token} onChange={(e) => setVals({ ...vals, wa_token: e.target.value })} /></div>
+              <div><Label className="text-xs">App Secret {status?.wa_app_secret ? "✓" : ""}</Label><Input type="password" placeholder="app secret" value={vals.wa_app_secret} onChange={(e) => setVals({ ...vals, wa_app_secret: e.target.value })} /></div>
+              <div><Label className="text-xs">WABA ID {status?.wa_waba_id ? "✓" : ""}</Label><Input placeholder="123..." value={vals.wa_waba_id} onChange={(e) => setVals({ ...vals, wa_waba_id: e.target.value })} /></div>
+              <div><Label className="text-xs">Phone Number ID {status?.wa_phone_number_id ? "✓" : ""}</Label><Input placeholder="123..." value={vals.wa_phone_number_id} onChange={(e) => setVals({ ...vals, wa_phone_number_id: e.target.value })} /></div>
+              <div><Label className="text-xs">Verify Token {status?.wa_verify_token ? "✓" : ""}</Label><Input type="password" placeholder="verify token" value={vals.wa_verify_token} onChange={(e) => setVals({ ...vals, wa_verify_token: e.target.value })} /></div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" onClick={() => salvar()} disabled={busy || (!vals.wa_token && !vals.wa_waba_id && !vals.wa_app_secret && !vals.wa_verify_token && !vals.wa_phone_number_id)}>Salvar Meta</Button>
+              {perfil?.papel === "master" && (
+                <Button size="sm" variant="outline" onClick={criarTpl} disabled={tplBusy}>{tplBusy ? "Criando…" : "Criar templates (cloud)"}</Button>
+              )}
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-3 border-t pt-3">
             <span className={`flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium ${waConectado ? "bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-200" : "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-200"}`}>
