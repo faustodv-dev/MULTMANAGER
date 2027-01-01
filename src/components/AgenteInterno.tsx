@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from "react";
-import { Sparkles, Send, X, Loader2, RefreshCw, FileCheck2 } from "lucide-react";
+import { Sparkles, Send, X, Loader2, RefreshCw, FileCheck2, Beaker } from "lucide-react";
 import { api } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth";
 import { cn } from "@/lib/utils";
@@ -17,6 +17,11 @@ export function AgenteInterno() {
   const [carregando, setCarregando] = useState(false);
   const [reindex, setReindex] = useState<string | null>(null);
   const [tpl, setTpl] = useState<string | null>(null);
+  const [testeAberto, setTesteAberto] = useState(false);
+  const [testeTel, setTesteTel] = useState("");
+  const [testeCat, setTesteCat] = useState("cob1");
+  const [teste, setTeste] = useState<string | null>(null);
+  const [testeLoad, setTesteLoad] = useState(false);
   const fimRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -54,6 +59,41 @@ export function AgenteInterno() {
       setTpl(partes.join(" · "));
     } catch (e: any) {
       setTpl(`Erro: ${e?.message || "falha"}`);
+    }
+  }
+
+  // Teste de template (Cloud API) — envia um template real pro WhatsApp informado. Só master.
+  // O número precisa estar na allowlist de destinatários de teste do app Meta. Usa o número de teste (env).
+  const TPL_TESTE: { cat: string; nome: string }[] = [
+    { cat: "cob1", nome: "cobranca_atraso" },
+    { cat: "cob0", nome: "vencimento_hoje" },
+    { cat: "cob-3", nome: "pre_vencimento" },
+    { cat: "lembrete_aula", nome: "lembrete_aula" },
+    { cat: "falta1", nome: "faltante_aviso" },
+    { cat: "consec2", nome: "faltante_consecutivo" },
+  ];
+  function varsExemplo(cat: string): Record<string, string> {
+    if (cat === "lembrete_aula") return { aluno: "João Silva", curso: "Informática", dia_semana: "segunda-feira", horario: "14:00", turma: "T-01" };
+    if (cat === "falta1" || cat === "consec2") return { aluno: "João Silva", curso: "Informática" };
+    return { responsavel: "Maria Souza", aluno: "João Silva", vencimento: "10/01/2027" };
+  }
+  async function enviarTeste() {
+    const tel = testeTel.replace(/\D/g, "");
+    if (tel.length < 10 || testeLoad) { setTeste("Informe um número válido com DDD (ex.: 5564...)."); return; }
+    setTesteLoad(true);
+    setTeste("Enviando…");
+    try {
+      const r = await api<{ ok: boolean; status: number; msgId?: string; erro?: string }>("crm", {
+        acao: "wa_cloud_teste",
+        telefone: tel,
+        categoria: testeCat,
+        vars: varsExemplo(testeCat),
+      });
+      setTeste(r.ok ? "Enviado ✓ — confira no WhatsApp" : `Falhou: ${r.erro || r.status}`);
+    } catch (e: any) {
+      setTeste(`Erro: ${e?.message || "falha"}`);
+    } finally {
+      setTesteLoad(false);
     }
   }
 
@@ -114,6 +154,11 @@ export function AgenteInterno() {
                   <FileCheck2 className="h-4 w-4" />
                 </button>
               )}
+              {perfil?.papel === "master" && (
+                <button onClick={() => setTesteAberto((v) => !v)} aria-label="Testar template WhatsApp" title="Enviar um template real pro seu WhatsApp (teste)" className="rounded-md p-1 hover:bg-black/10">
+                  <Beaker className="h-4 w-4" />
+                </button>
+              )}
               <button onClick={() => setAberto(false)} aria-label="Fechar" className="rounded-md p-1 hover:bg-black/10">
                 <X className="h-5 w-5" />
               </button>
@@ -125,6 +170,37 @@ export function AgenteInterno() {
           )}
           {tpl && (
             <div className="border-b bg-background px-3 py-1.5 text-xs text-muted-foreground">{tpl}</div>
+          )}
+          {perfil?.papel === "master" && testeAberto && (
+            <div className="space-y-2 border-b bg-background px-3 py-2">
+              <p className="text-[11px] font-medium text-muted-foreground">Teste de template (Cloud API) — envia pro seu WhatsApp (número precisa estar na allowlist de teste)</p>
+              <input
+                value={testeTel}
+                onChange={(e) => setTesteTel(e.target.value)}
+                placeholder="WhatsApp com DDD (ex.: 5564...)"
+                inputMode="numeric"
+                className="w-full rounded-md border bg-card px-2 py-1 text-xs"
+              />
+              <div className="flex gap-2">
+                <select
+                  value={testeCat}
+                  onChange={(e) => setTesteCat(e.target.value)}
+                  className="flex-1 rounded-md border bg-card px-2 py-1 text-xs"
+                >
+                  {TPL_TESTE.map((t) => (
+                    <option key={t.cat} value={t.cat}>{t.nome}</option>
+                  ))}
+                </select>
+                <button
+                  onClick={enviarTeste}
+                  disabled={testeLoad}
+                  className="rounded-md bg-sidebar-primary px-3 py-1 text-xs font-medium text-sidebar-primary-foreground disabled:opacity-50"
+                >
+                  {testeLoad ? "…" : "Enviar teste"}
+                </button>
+              </div>
+              {teste && <p className="text-[11px] text-muted-foreground">{teste}</p>}
+            </div>
           )}
 
           <div className="flex-1 space-y-3 overflow-y-auto p-3">
