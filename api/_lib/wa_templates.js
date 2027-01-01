@@ -58,3 +58,27 @@ export function templatePara(categoria, vars = {}) {
 export function temTemplate(categoria) {
   return !!MAPA[String(categoria || '')];
 }
+
+// Definições completas para CRIAR os templates na Meta (Graph API). A ordem dos exemplos
+// segue a ordem das variáveis {{1}},{{2}}... do corpo. 6 templates únicos (os cobX usam
+// 'cobranca_atraso'; falta1/justificada usam 'faltante_aviso'; consec2/3 'faltante_consecutivo').
+export const TEMPLATES_DEF = [
+  { nome: 'lembrete_aula', categoria: 'UTILITY', idioma: 'pt_BR',
+    corpo: 'Oi, {{1}}! 😊 Lembrete da sua aula de {{2}}: {{3}} às {{4}} (turma {{5}}). Te esperamos! Se não puder vir, é só responder aqui. 💙',
+    exemplos: ['João', 'Informática', 'quinta-feira', '19h', '004INF'] },
+  { nome: 'pre_vencimento', categoria: 'UTILITY', idioma: 'pt_BR',
+    corpo: 'Olá, {{1}}! Lembrete: a mensalidade de {{2}} vence em {{3}}. Para receber o PIX ou o boleto, responda BOLETO ou PIX. Se já pagou, envie o comprovante por aqui. — MULT Profissões',
+    exemplos: ['Maria', 'João', '10/01/2027'] },
+  { nome: 'vencimento_hoje', categoria: 'UTILITY', idioma: 'pt_BR',
+    corpo: 'Olá, {{1}}! A mensalidade de {{2}} vence hoje ({{3}}). Para pagar agora, responda BOLETO ou PIX. Se já pagou, envie o comprovante por aqui. — MULT Profissões',
+    exemplos: ['Maria', 'João', '01/01/2027'] },
+  { nome: 'cobranca_atraso', categoria: 'UTILITY', idioma: 'pt_BR',
+    corpo: 'Olá, {{1}}! Consta em aberto a mensalidade de {{2}}, com vencimento em {{3}}. Para regularizar com PIX ou boleto, responda BOLETO ou PIX. Se já pagou, desconsidere e envie o comprovante. — MULT Profissões',
+    exemplos: ['Maria', 'João', '10/12/2026'] },
+  { nome: 'faltante_aviso', categoria: 'UTILITY', idioma: 'pt_BR',
+    corpo: 'Oi, {{1}}! Sentimos sua falta na aula de {{2}}. Está tudo bem? Para organizar sua reposição e não ficar pra trás, é só responder por aqui. — MULT Profissões',
+    exemplos: ['João', 'Informática'] },
+  { nome: 'faltante_consecutivo', categoria: 'UTILITY', idioma: 'pt_BR',
+    corpo: 'Olá, {{1}}! Identificamos faltas seguidas em {{2}}. Para manter sua matrícula e seu certificado em dia, precisamos organizar suas reposições. Responda por aqui que a gente te ajuda. — MULT Profissões',
+    exemplos: ['João', 'Informática'] }
+];

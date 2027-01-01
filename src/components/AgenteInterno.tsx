@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from "react";
-import { Sparkles, Send, X, Loader2, RefreshCw } from "lucide-react";
+import { Sparkles, Send, X, Loader2, RefreshCw, FileCheck2 } from "lucide-react";
 import { api } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth";
 import { cn } from "@/lib/utils";
@@ -16,6 +16,7 @@ export function AgenteInterno() {
   const [input, setInput] = useState("");
   const [carregando, setCarregando] = useState(false);
   const [reindex, setReindex] = useState<string | null>(null);
+  const [tpl, setTpl] = useState<string | null>(null);
   const fimRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -41,6 +42,18 @@ export function AgenteInterno() {
       setReindex(partes.join(" · "));
     } catch (e: any) {
       setReindex(`Erro: ${e?.message || "falha"}`);
+    }
+  }
+
+  async function criarTemplates() {
+    setTpl("Criando templates na Meta…");
+    try {
+      const r = await api<{ total: number; criados: number; existentes: number; erros: { nome: string; erro: string }[] }>("crm", { acao: "wa_templates_criar" });
+      const partes = [`${r.criados} criado(s)`, `${r.existentes} já existia(m)`];
+      if (r.erros?.length) partes.push(`${r.erros.length} erro(s): ${r.erros.map((e) => e.nome).join(", ")}`);
+      setTpl(partes.join(" · "));
+    } catch (e: any) {
+      setTpl(`Erro: ${e?.message || "falha"}`);
     }
   }
 
@@ -96,6 +109,11 @@ export function AgenteInterno() {
                   <RefreshCw className="h-4 w-4" />
                 </button>
               )}
+              {perfil?.papel === "master" && (
+                <button onClick={criarTemplates} aria-label="Criar templates WhatsApp" title="Criar/atualizar os templates da WhatsApp Cloud API na Meta" className="rounded-md p-1 hover:bg-black/10">
+                  <FileCheck2 className="h-4 w-4" />
+                </button>
+              )}
               <button onClick={() => setAberto(false)} aria-label="Fechar" className="rounded-md p-1 hover:bg-black/10">
                 <X className="h-5 w-5" />
               </button>
@@ -104,6 +122,9 @@ export function AgenteInterno() {
 
           {reindex && (
             <div className="border-b bg-background px-3 py-1.5 text-xs text-muted-foreground">{reindex}</div>
+          )}
+          {tpl && (
+            <div className="border-b bg-background px-3 py-1.5 text-xs text-muted-foreground">{tpl}</div>
           )}
 
           <div className="flex-1 space-y-3 overflow-y-auto p-3">
