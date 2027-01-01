@@ -1,7 +1,7 @@
 import { CFG, igual, faltandoConfig, registrar } from './_lib/base.js';
 import { processarEntrada } from './_lib/entrada.js';
 import { flushOcorrenciasEnviadas } from './_lib/ocorrencias.js';
-import { cloudVerificar, cloudExtrairMensagens, cloudUnidadePorPhoneId, cloudBaixarMidia } from './_lib/whatsapp_cloud.js';
+import { cloudVerificar, cloudExtrairMensagens, cloudUnidadePorPhoneId, cloudBaixarMidia, cloudPrepararMidia } from './_lib/whatsapp_cloud.js';
 
 export const config = { maxDuration: 60 };
 
@@ -30,12 +30,20 @@ export default async function handler(req, res) {
             const mid = await cloudBaixarMidia(it.p.audioMediaId);
             if (mid) { it.p.audioBase64 = mid.base64; it.p.audioMimeType = mid.mime; }
           }
-          if ((it.tipo === 'text' && it.p.message) || (it.tipo === 'audio' && it.p.audioBase64)) {
+          // Imagem/documento/vídeo (comprovantes): baixa da Cloud e sobe pro bucket,
+          // deixando o payload no mesmo formato do Baileys → cai no fluxo de comprovantes.
+          if ((it.tipo === 'image' || it.tipo === 'document' || it.tipo === 'video') && it.p.mediaId) {
+            await cloudPrepararMidia(it.p, unidade.id);
+          }
+          if (
+            (it.tipo === 'text' && it.p.message) ||
+            (it.tipo === 'audio' && it.p.audioBase64) ||
+            (it.p.mediaKind && (it.p.mediaPath || it.p.mediaTooLarge || it.p.mediaError))
+          ) {
             await processarEntrada({ unitId: unidade.id, ...it.p }, { canal: 'whatsapp' });
           }
         }
-        // Imagem/documento (comprovantes) na Cloud: Fase 2.5 (upload pro storage do Supabase).
-        // Assinatura X-Hub-Signature-256 do webhook: Fase 2.5 (hardening pré-cutover).
+        // Assinatura X-Hub-Signature-256 do webhook: hardening logo antes do cutover.
       }
     } catch (e) {
       await registrar('wa_cloud', 'inbound', false, { detalhe: { erro: String(e.message || e).slice(0, 300) } });

@@ -1,4 +1,4 @@
-import { supabase, registrar } from './base.js';
+import { supabase, registrar, CFG } from './base.js';
 
 // WhatsApp Cloud API (Meta). Transporte oficial, 100% independente do gateway Baileys.
 // Envio: templates (proativo, fora da janela de 24h) e texto livre (dentro da janela de 24h).
@@ -165,4 +165,42 @@ export async function cloudUnidadePorPhoneId(phoneNumberId) {
     .select('id, transporte, wa_phone_number_id')
     .eq('wa_phone_number_id', String(phoneNumberId)).maybeSingle();
   return data || null;
+}
+
+// Limite de mídia que subimos pro bucket (comprovantes são fotos/PDF pequenos).
+const LIMITE_MIDIA_BYTES = 20 * 1024 * 1024; // 20 MB
+
+function extDeMime(mime) {
+  const m = String(mime || '').toLowerCase();
+  if (m.includes('jpeg') || m.includes('jpg')) return 'jpg';
+  if (m.includes('png')) return 'png';
+  if (m.includes('webp')) return 'webp';
+  if (m.includes('pdf')) return 'pdf';
+  if (m.includes('mp4')) return 'mp4';
+  return 'bin';
+}
+
+/**
+ * Baixa a mídia (imagem/documento/vídeo) da Cloud API e sobe pro bucket do Supabase,
+ * deixando o payload NO MESMO FORMATO do Baileys (mediaPath/mediaMimeType/mediaFileName),
+ * pra cair no mesmo fluxo de comprovantes do processarEntrada/receberArquivo.
+ * Muta `p` no lugar. Em falha, marca mediaError/mediaTooLarge (o fluxo chama humano).
+ */
+export async function cloudPrepararMidia(p, unitId) {
+  try {
+    const mid = await cloudBaixarMidia(p.mediaId);
+    if (!mid || !mid.base64) { p.mediaError = true; return; }
+    const buf = Buffer.from(mid.base64, 'base64');
+    if (buf.length > LIMITE_MIDIA_BYTES) { p.mediaTooLarge = true; return; }
+    const mime = p.mediaMimeType || mid.mime || 'application/octet-stream';
+    const ext = extDeMime(mime);
+    const path = `cloud/${unitId}/${p.messageId || Date.now()}.${ext}`;
+    const { error } = await supabase.storage.from(CFG.bucket).upload(path, buf, { contentType: mime, upsert: true });
+    if (error) { p.mediaError = true; return; }
+    p.mediaPath = path;
+    p.mediaMimeType = mime;
+    p.mediaFileName = p.mediaFileName || `comprovante.${ext}`;
+  } catch {
+    p.mediaError = true;
+  }
 }
