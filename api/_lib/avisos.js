@@ -168,6 +168,7 @@ export async function processarAvisoUnidade(unitId, { dataIso = null, forcar = f
       chave: `aviso|${data}|${k}`,
       cod_alu: a.cod_alu,
       alunos: primeiroNome(a.nome_aluno),
+      vars: { aluno: primeiroNome(a.nome_aluno), curso: a.curso, dia_semana: a.dia_semana, horario: a.horario, turma: a.turma },
       metadata: { turma: a.turma, curso: a.curso, dia_semana: a.dia_semana, horario: a.horario, para: paraAluno ? 'aluno' : 'responsavel' }
     });
   }

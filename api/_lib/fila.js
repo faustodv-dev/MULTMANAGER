@@ -1,5 +1,7 @@
 import { supabase, hojeSP, digitos, registrar } from './base.js';
 import { agendarComLimite } from './disparos.js';
+import { enviarWhatsapp } from './gateway.js';
+import { temTemplate } from './wa_templates.js';
 
 /**
  * Fila única de disparos. O Vercel enfileira aqui; o gateway (always-on) drena
@@ -17,6 +19,13 @@ export function agendadoParaHoje(horario) {
  * item: { telefone, texto, origem, categoria, prioridade, agendado_para, chave, cod_alu, alunos }
  */
 export async function enfileirar(unitId, itens) {
+  // Unidade no transporte 'cloud': a Cloud API (Meta) não usa fila nem Baileys —
+  // envia direto por template. O caminho 'baileys' abaixo fica inalterado.
+  try {
+    const { data: u } = await supabase.from('units').select('transporte').eq('id', unitId).maybeSingle();
+    if (u && u.transporte === 'cloud') return await enviarDiretoCloud(unitId, itens);
+  } catch { /* leitura falhou: segue no fluxo normal (baileys/fila) */ }
+
   let lista = (itens || []).filter((i) => i && i.telefone && i.texto && digitos(i.telefone).length >= 10);
   if (!lista.length) return 0;
 
@@ -84,4 +93,62 @@ export async function enfileirar(unitId, itens) {
 
   await registrar('fila', 'enfileirar_erro', false, { unitId, detalhe: { erro: error.message } });
   return 0;
+}
+
+/**
+ * Envio DIRETO para unidades no transporte 'cloud' (WhatsApp Cloud API / Meta).
+ * Sem fila e sem o agendador anti-bloqueio do Baileys (a Cloud API é oficial, sem risco
+ * de rajada). Mantém o mesmo dedup por `chave` e grava a linha em fila_mensagens como
+ * histórico/ledger (status enviado/erro), para o dedup dos próximos ciclos.
+ * Proativo exige TEMPLATE: itens cuja categoria não tem template mapeado (boletim/broadcast)
+ * são pulados e logados — tratados à parte numa fase futura.
+ */
+async function enviarDiretoCloud(unitId, itens) {
+  const lista = (itens || []).filter((i) => i && i.telefone && i.texto && digitos(i.telefone).length >= 10);
+  if (!lista.length) return 0;
+
+  const vistas = new Set();
+  const unicos = lista.filter((i) => {
+    if (!i.chave) return true;
+    if (vistas.has(i.chave)) return false;
+    vistas.add(i.chave);
+    return true;
+  });
+
+  const chaves = [...vistas];
+  const existentes = new Set();
+  for (let i = 0; i < chaves.length; i += 200) {
+    const { data } = await supabase.from('fila_mensagens').select('chave')
+      .eq('unit_id', unitId).in('chave', chaves.slice(i, i + 200)).neq('status', 'cancelado');
+    (data || []).forEach((r) => existentes.add(r.chave));
+  }
+  const pendentes = unicos.filter((i) => !i.chave || !existentes.has(i.chave));
+
+  let ok = 0;
+  for (const i of pendentes) {
+    const cat = i.categoria || '';
+    let env;
+    if (temTemplate(cat)) {
+      env = await enviarWhatsapp(unitId, i.telefone, i.texto, {
+        template: { categoria: cat, vars: i.vars || {} }, conversaId: null, aguardarEntrega: false
+      });
+    } else {
+      await registrar('wa_cloud', 'regua_sem_template', false, { unitId, detalhe: { categoria: cat, origem: i.origem } });
+      env = { ok: false, status: 'sem_template', erro: 'sem_template' };
+    }
+    const sucesso = env.ok || env.status === 'simulado';
+    await supabase.from('fila_mensagens').insert({
+      unit_id: unitId, telefone: digitos(i.telefone), texto: String(i.texto).slice(0, 4000),
+      origem: i.origem || 'regua', categoria: cat || null,
+      prioridade: Number.isInteger(i.prioridade) ? i.prioridade : 5,
+      chave: i.chave || null, agendado_para: new Date().toISOString(),
+      cod_alu: i.cod_alu || null, alunos: i.alunos || null, metadata: i.metadata || null,
+      status: sucesso ? 'enviado' : 'erro',
+      enviado_em: sucesso ? new Date().toISOString() : null,
+      erro: sucesso ? null : (env.erro || 'falha')
+    }).then(() => {}, () => {});
+    if (sucesso) ok++;
+  }
+  await registrar('fila', 'cloud_direto', true, { unitId, detalhe: { total: pendentes.length, ok } });
+  return ok;
 }
