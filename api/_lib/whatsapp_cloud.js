@@ -44,24 +44,29 @@ export async function cloudCfgUnidade(unitId) {
   }
 }
 
-/** Verificação do webhook (GET hub.challenge), no estilo web-standard (Request/searchParams). */
-export function cloudVerificarChallenge(searchParams) {
-  const c = cloudCfg();
+/** Verificação do webhook (GET hub.challenge). Multi-Meta: aceita o verify token da env
+ *  global OU o de QUALQUER unidade (unit_secrets.wa_verify_token). */
+export async function cloudVerificarChallenge(searchParams) {
   const mode = searchParams.get('hub.mode');
   const token = searchParams.get('hub.verify_token');
   const challenge = searchParams.get('hub.challenge');
-  if (mode === 'subscribe' && token && c.verify && token === c.verify) {
-    return { ok: true, challenge: String(challenge ?? '') };
-  }
+  if (mode !== 'subscribe' || !token) return { ok: false, challenge: '' };
+  const envVerify = process.env.WHATSAPP_VERIFY_TOKEN || '';
+  if (envVerify && token === envVerify) return { ok: true, challenge: String(challenge ?? '') };
+  try {
+    const { data } = await supabase.from('unit_secrets').select('unit_id').eq('wa_verify_token', token).maybeSingle();
+    if (data) return { ok: true, challenge: String(challenge ?? '') };
+  } catch { /* ignore */ }
   return { ok: false, challenge: '' };
 }
 
-/** Valida a assinatura X-Hub-Signature-256 da Meta sobre o corpo CRU (raw body). */
-export function cloudAssinaturaValida(rawBody, header) {
-  const c = cloudCfg();
-  if (!c.appSecret || !header) return false;
+/** Valida a assinatura X-Hub-Signature-256 da Meta sobre o corpo CRU (raw body).
+ *  appSecret explícito (da unidade) vence; sem ele, cai no app-secret global da env. */
+export function cloudAssinaturaValida(rawBody, header, appSecret = null) {
+  const secret = appSecret || cloudCfg().appSecret;
+  if (!secret || !header) return false;
   try {
-    const esperado = 'sha256=' + crypto.createHmac('sha256', c.appSecret).update(rawBody, 'utf8').digest('hex');
+    const esperado = 'sha256=' + crypto.createHmac('sha256', secret).update(rawBody, 'utf8').digest('hex');
     const a = Buffer.from(header);
     const b = Buffer.from(esperado);
     return a.length === b.length && crypto.timingSafeEqual(a, b);
@@ -69,9 +74,6 @@ export function cloudAssinaturaValida(rawBody, header) {
     return false;
   }
 }
-
-/** Há App Secret configurado? (sem ele, não dá pra validar assinatura). */
-export function cloudTemAppSecret() { return !!cloudCfg().appSecret; }
 
 /** Recusar de verdade requisições sem assinatura válida? (padrão: não — modo auditoria). */
 export function cloudAssinaturaEnforce() { return process.env.WHATSAPP_VERIFY_ENFORCE === '1'; }
