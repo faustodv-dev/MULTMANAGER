@@ -22,25 +22,28 @@ function cloudCfg(over = {}) {
   return { ...env, ...pick };
 }
 
-/** Config da Cloud API da UNIDADE (multi-Meta): credenciais por unidade em unit_secrets
- *  + o phone_number_id em units; cai pra env global no que a unidade não tiver preenchido. */
+/** Config da Cloud API da UNIDADE (multi-Meta): SÓ as credenciais da própria unidade
+ *  (unit_secrets + phone_number_id em units). **SEM fallback pra env/outra conta** — cada
+ *  unidade roda exclusivamente com a sua conta Meta e seu número. Incompleta ⇒ campos vazios
+ *  (o chamador recusa o envio em vez de usar outra conta/linha). */
 export async function cloudCfgUnidade(unitId) {
-  if (!unitId) return cloudCfg();
+  const vazio = { token: '', phoneId: '', wabaId: '', appSecret: '', verify: '', version: 'v23.0' };
+  if (!unitId) return vazio;
   try {
     const [{ data: s }, { data: u }] = await Promise.all([
       supabase.from('unit_secrets').select('wa_token, wa_waba_id, wa_app_secret, wa_verify_token, wa_api_version').eq('unit_id', unitId).maybeSingle(),
       supabase.from('units').select('wa_phone_number_id').eq('id', unitId).maybeSingle()
     ]);
-    return cloudCfg({
+    return {
       token: s?.wa_token || '',
+      phoneId: u?.wa_phone_number_id || '',
       wabaId: s?.wa_waba_id || '',
       appSecret: s?.wa_app_secret || '',
       verify: s?.wa_verify_token || '',
-      version: s?.wa_api_version || '',
-      phoneId: u?.wa_phone_number_id || ''
-    });
+      version: s?.wa_api_version || 'v23.0'
+    };
   } catch {
-    return cloudCfg();
+    return vazio;
   }
 }
 

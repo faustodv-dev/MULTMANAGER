@@ -17,8 +17,14 @@ export async function enviarWhatsapp(unitId, telefone, texto, { remoteJid = null
     if (!documento) {
       const { data: u } = await supabase.from('units').select('transporte').eq('id', unitId).maybeSingle();
       if (u && u.transporte === 'cloud') {
-        // Multi-Meta: usa a credencial da PRÓPRIA unidade (token/WABA/phone_id), fallback pra env.
+        // Multi-Meta: usa EXCLUSIVAMENTE a conta Meta da própria unidade (token/WABA/phone_id).
         const cfg = await cloudCfgUnidade(unitId);
+        // SEM fallback: se a unidade não tem credencial completa, NÃO envia (evita disparar por
+        // outra conta/linha). Erro logado — nunca cai em outra conta nem volta pro Baileys.
+        if (!cfg.token || !cfg.phoneId) {
+          await registrar('gateway', 'cloud_sem_credencial', false, { unitId, conversaId, detalhe: { temToken: !!cfg.token, temPhoneId: !!cfg.phoneId } });
+          return { ok: false, status: 'erro', erro: 'cloud_sem_credencial', msgId: null };
+        }
         // Proativo (régua) fora da janela de 24h → TEMPLATE. Resposta do agente (24h) → texto livre.
         if (template && template.categoria) {
           const def = templatePara(template.categoria, template.vars || {});
