@@ -4,7 +4,7 @@ import { flushOcorrenciasEnviadas } from './_lib/ocorrencias.js';
 import {
   cloudVerificarChallenge, cloudExtrairMensagens, cloudUnidadePorPhoneId,
   cloudBaixarMidia, cloudPrepararMidia,
-  cloudAssinaturaValida, cloudTemAppSecret, cloudAssinaturaEnforce
+  cloudAssinaturaValida, cloudAssinaturaEnforce, cloudCfgUnidade
 } from './_lib/whatsapp_cloud.js';
 
 export const config = { maxDuration: 60 };
@@ -15,10 +15,10 @@ export const config = { maxDuration: 60 };
 const json = (obj, status = 200) =>
   new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json' } });
 
-/** WhatsApp Cloud API (Meta): verificação do webhook (GET hub.challenge). */
-export function GET(request) {
+/** WhatsApp Cloud API (Meta): verificação do webhook (GET hub.challenge). Multi-Meta. */
+export async function GET(request) {
   const { searchParams } = new URL(request.url);
-  const r = cloudVerificarChallenge(searchParams);
+  const r = await cloudVerificarChallenge(searchParams);
   if (r.ok) return new Response(r.challenge, { status: 200, headers: { 'content-type': 'text/plain' } });
   return json({ erro: 'verify_falhou' }, 403);
 }
@@ -32,19 +32,25 @@ export async function POST(request) {
   // ── WhatsApp Cloud API (Meta): mensagens recebidas ──
   // Payload da Meta: object === 'whatsapp_business_account'. Fluxo próprio, independente do Baileys.
   if (body && body.object === 'whatsapp_business_account') {
-    // Assinatura X-Hub-Signature-256 sobre o corpo CRU. Modo AUDITORIA por padrão
-    // (só LOGA se bate, não recusa). Recusa de verdade só com WHATSAPP_VERIFY_ENFORCE=1.
-    if (cloudTemAppSecret()) {
+    const itens = cloudExtrairMensagens(body);
+    // Multi-Meta: resolve a unidade pelo phone_number_id da 1ª mensagem → credencial da conta DELA
+    // (token p/ mídia, app-secret p/ assinatura). Um POST da Meta pertence a um app só.
+    const unidade0 = itens[0]?.phoneNumberId ? await cloudUnidadePorPhoneId(itens[0].phoneNumberId) : null;
+    const cfg = await cloudCfgUnidade(unidade0?.id || null);
+
+    // Assinatura X-Hub-Signature-256 sobre o corpo CRU, com o app-secret DA UNIDADE (fallback env).
+    // Modo AUDITORIA por padrão (só LOGA); recusa de verdade só com WHATSAPP_VERIFY_ENFORCE=1.
+    if (cfg.appSecret) {
       const header = request.headers.get('x-hub-signature-256') || '';
-      const ok = cloudAssinaturaValida(raw, header);
+      const ok = cloudAssinaturaValida(raw, header, cfg.appSecret);
       const enforce = cloudAssinaturaEnforce();
-      await registrar('wa_cloud', 'assinatura', ok, { detalhe: { enforce, temHeader: !!header } });
+      await registrar('wa_cloud', 'assinatura', ok, { unitId: unidade0?.id || null, detalhe: { enforce, temHeader: !!header } });
       if (enforce && !ok) return json({ erro: 'assinatura_invalida' }, 401);
     }
     try {
-      const itens = cloudExtrairMensagens(body);
       for (const it of itens) {
-        const unidade = await cloudUnidadePorPhoneId(it.phoneNumberId);
+        const unidade = it.phoneNumberId === itens[0]?.phoneNumberId ? unidade0 : await cloudUnidadePorPhoneId(it.phoneNumberId);
+        const ucfg = (unidade0 && unidade?.id === unidade0.id) ? cfg : await cloudCfgUnidade(unidade?.id || null);
         await registrar('wa_cloud', 'inbound', true, {
           unitId: unidade?.id || null,
           detalhe: { tipo: it.tipo, de: it.p.phone, resolveu: !!unidade, transporte: unidade?.transporte || null }
@@ -52,13 +58,13 @@ export async function POST(request) {
         if (unidade && unidade.transporte === 'cloud') {
           // Áudio: baixa a mídia da Cloud API → base64 (o processarEntrada transcreve).
           if (it.tipo === 'audio' && it.p.audioMediaId) {
-            const mid = await cloudBaixarMidia(it.p.audioMediaId);
+            const mid = await cloudBaixarMidia(it.p.audioMediaId, ucfg);
             if (mid) { it.p.audioBase64 = mid.base64; it.p.audioMimeType = mid.mime; }
           }
           // Imagem/documento/vídeo (comprovantes): baixa da Cloud e sobe pro bucket,
           // deixando o payload no mesmo formato do Baileys → cai no fluxo de comprovantes.
           if ((it.tipo === 'image' || it.tipo === 'document' || it.tipo === 'video') && it.p.mediaId) {
-            await cloudPrepararMidia(it.p, unidade.id);
+            await cloudPrepararMidia(it.p, unidade.id, ucfg);
           }
           if (
             (it.tipo === 'text' && it.p.message) ||

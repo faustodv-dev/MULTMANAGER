@@ -1,6 +1,6 @@
 import { CFG, registrar, supabase } from './base.js';
 import { simulando } from './contexto.js';
-import { cloudEnviarTexto, cloudEnviarTemplate } from './whatsapp_cloud.js';
+import { cloudEnviarTexto, cloudEnviarTemplate, cloudCfgUnidade } from './whatsapp_cloud.js';
 import { templatePara } from './wa_templates.js';
 
 /** Envia texto (e opcionalmente um documento) pelo WhatsApp da unidade.
@@ -15,14 +15,22 @@ export async function enviarWhatsapp(unitId, telefone, texto, { remoteJid = null
   // Documento pela Cloud também fica para a Fase 2 — por ora, documento cai no gateway.
   try {
     if (!documento) {
-      const { data: u } = await supabase.from('units').select('transporte, wa_phone_number_id').eq('id', unitId).maybeSingle();
+      const { data: u } = await supabase.from('units').select('transporte').eq('id', unitId).maybeSingle();
       if (u && u.transporte === 'cloud') {
+        // Multi-Meta: usa EXCLUSIVAMENTE a conta Meta da própria unidade (token/WABA/phone_id).
+        const cfg = await cloudCfgUnidade(unitId);
+        // SEM fallback: se a unidade não tem credencial completa, NÃO envia (evita disparar por
+        // outra conta/linha). Erro logado — nunca cai em outra conta nem volta pro Baileys.
+        if (!cfg.token || !cfg.phoneId) {
+          await registrar('gateway', 'cloud_sem_credencial', false, { unitId, conversaId, detalhe: { temToken: !!cfg.token, temPhoneId: !!cfg.phoneId } });
+          return { ok: false, status: 'erro', erro: 'cloud_sem_credencial', msgId: null };
+        }
         // Proativo (régua) fora da janela de 24h → TEMPLATE. Resposta do agente (24h) → texto livre.
         if (template && template.categoria) {
           const def = templatePara(template.categoria, template.vars || {});
-          if (def) return await cloudEnviarTemplate(telefone, def, { phoneId: u.wa_phone_number_id || null, unitId, conversaId });
+          if (def) return await cloudEnviarTemplate(telefone, def, { cfg, phoneId: cfg.phoneId, unitId, conversaId });
         }
-        return await cloudEnviarTexto(telefone, texto, { phoneId: u.wa_phone_number_id || null, unitId, conversaId });
+        return await cloudEnviarTexto(telefone, texto, { cfg, phoneId: cfg.phoneId, unitId, conversaId });
       }
     }
   } catch { /* leitura falhou: segue no gateway (comportamento atual) */ }

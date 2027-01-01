@@ -6,8 +6,10 @@ import { supabase, registrar, CFG } from './base.js';
 // Recebimento: webhook direto Meta -> Vercel (ver api/whatsapp-webhook.js).
 const GRAPH = 'https://graph.facebook.com';
 
-function cloudCfg() {
-  return {
+// Config da Cloud API. `over` traz credenciais POR UNIDADE (multi-Meta); campos preenchidos
+// ganham das envs globais, campos vazios caem no fallback da env (compat conta única).
+function cloudCfg(over = {}) {
+  const env = {
     token: process.env.WHATSAPP_TOKEN || '',
     phoneId: process.env.WHATSAPP_PHONE_NUMBER_ID || '',
     wabaId: process.env.WHATSAPP_WABA_ID || '',
@@ -15,26 +17,59 @@ function cloudCfg() {
     appSecret: process.env.WHATSAPP_APP_SECRET || '',
     version: process.env.WHATSAPP_API_VERSION || 'v23.0'
   };
+  const pick = {};
+  for (const k of Object.keys(env)) if (over && over[k]) pick[k] = over[k];
+  return { ...env, ...pick };
 }
 
-/** Verificação do webhook (GET hub.challenge), no estilo web-standard (Request/searchParams). */
-export function cloudVerificarChallenge(searchParams) {
-  const c = cloudCfg();
+/** Config da Cloud API da UNIDADE (multi-Meta): SÓ as credenciais da própria unidade
+ *  (unit_secrets + phone_number_id em units). **SEM fallback pra env/outra conta** — cada
+ *  unidade roda exclusivamente com a sua conta Meta e seu número. Incompleta ⇒ campos vazios
+ *  (o chamador recusa o envio em vez de usar outra conta/linha). */
+export async function cloudCfgUnidade(unitId) {
+  const vazio = { token: '', phoneId: '', wabaId: '', appSecret: '', verify: '', version: 'v23.0' };
+  if (!unitId) return vazio;
+  try {
+    const [{ data: s }, { data: u }] = await Promise.all([
+      supabase.from('unit_secrets').select('wa_token, wa_waba_id, wa_app_secret, wa_verify_token, wa_api_version').eq('unit_id', unitId).maybeSingle(),
+      supabase.from('units').select('wa_phone_number_id').eq('id', unitId).maybeSingle()
+    ]);
+    return {
+      token: s?.wa_token || '',
+      phoneId: u?.wa_phone_number_id || '',
+      wabaId: s?.wa_waba_id || '',
+      appSecret: s?.wa_app_secret || '',
+      verify: s?.wa_verify_token || '',
+      version: s?.wa_api_version || 'v23.0'
+    };
+  } catch {
+    return vazio;
+  }
+}
+
+/** Verificação do webhook (GET hub.challenge). Multi-Meta: aceita o verify token da env
+ *  global OU o de QUALQUER unidade (unit_secrets.wa_verify_token). */
+export async function cloudVerificarChallenge(searchParams) {
   const mode = searchParams.get('hub.mode');
   const token = searchParams.get('hub.verify_token');
   const challenge = searchParams.get('hub.challenge');
-  if (mode === 'subscribe' && token && c.verify && token === c.verify) {
-    return { ok: true, challenge: String(challenge ?? '') };
-  }
+  if (mode !== 'subscribe' || !token) return { ok: false, challenge: '' };
+  const envVerify = process.env.WHATSAPP_VERIFY_TOKEN || '';
+  if (envVerify && token === envVerify) return { ok: true, challenge: String(challenge ?? '') };
+  try {
+    const { data } = await supabase.from('unit_secrets').select('unit_id').eq('wa_verify_token', token).maybeSingle();
+    if (data) return { ok: true, challenge: String(challenge ?? '') };
+  } catch { /* ignore */ }
   return { ok: false, challenge: '' };
 }
 
-/** Valida a assinatura X-Hub-Signature-256 da Meta sobre o corpo CRU (raw body). */
-export function cloudAssinaturaValida(rawBody, header) {
-  const c = cloudCfg();
-  if (!c.appSecret || !header) return false;
+/** Valida a assinatura X-Hub-Signature-256 da Meta sobre o corpo CRU (raw body).
+ *  appSecret explícito (da unidade) vence; sem ele, cai no app-secret global da env. */
+export function cloudAssinaturaValida(rawBody, header, appSecret = null) {
+  const secret = appSecret || cloudCfg().appSecret;
+  if (!secret || !header) return false;
   try {
-    const esperado = 'sha256=' + crypto.createHmac('sha256', c.appSecret).update(rawBody, 'utf8').digest('hex');
+    const esperado = 'sha256=' + crypto.createHmac('sha256', secret).update(rawBody, 'utf8').digest('hex');
     const a = Buffer.from(header);
     const b = Buffer.from(esperado);
     return a.length === b.length && crypto.timingSafeEqual(a, b);
@@ -42,9 +77,6 @@ export function cloudAssinaturaValida(rawBody, header) {
     return false;
   }
 }
-
-/** Há App Secret configurado? (sem ele, não dá pra validar assinatura). */
-export function cloudTemAppSecret() { return !!cloudCfg().appSecret; }
 
 /** Recusar de verdade requisições sem assinatura válida? (padrão: não — modo auditoria). */
 export function cloudAssinaturaEnforce() { return process.env.WHATSAPP_VERIFY_ENFORCE === '1'; }
@@ -56,8 +88,8 @@ export function cloudConfigurado() {
 
 const soDigitos = (t) => String(t || '').replace(/\D/g, '');
 
-async function graphEnviar(phoneId, payload, { unitId = null, conversaId = null, rotulo = 'enviar' } = {}) {
-  const c = cloudCfg();
+async function graphEnviar(phoneId, payload, { cfg = null, unitId = null, conversaId = null, rotulo = 'enviar' } = {}) {
+  const c = cfg || cloudCfg();
   const pid = phoneId || c.phoneId;
   const inicio = Date.now();
   if (!c.token || !pid) {
@@ -102,8 +134,8 @@ export function cloudEnviarTemplate(telefone, { nome, idioma = 'pt_BR', componen
 }
 
 /** Cria (submete para análise) um template na WABA via Graph API. Duplicado conta como 'existente'. */
-export async function cloudCriarTemplate({ nome, categoria = 'UTILITY', idioma = 'pt_BR', corpo, exemplos = [] }) {
-  const c = cloudCfg();
+export async function cloudCriarTemplate({ nome, categoria = 'UTILITY', idioma = 'pt_BR', corpo, exemplos = [] }, cfg = null) {
+  const c = cfg || cloudCfg();
   if (!c.token || !c.wabaId) return { ok: false, nome, status: 'config_ausente' };
   const body = {
     name: nome,
@@ -129,8 +161,8 @@ export async function cloudCriarTemplate({ nome, categoria = 'UTILITY', idioma =
 }
 
 /** Baixa uma mídia recebida (áudio/imagem/documento) da Cloud API. Retorna { base64, mime } ou null. */
-export async function cloudBaixarMidia(mediaId) {
-  const c = cloudCfg();
+export async function cloudBaixarMidia(mediaId, cfg = null) {
+  const c = cfg || cloudCfg();
   if (!mediaId || !c.token) return null;
   try {
     const meta = await fetch(`${GRAPH}/${c.version}/${encodeURIComponent(mediaId)}`, {
@@ -206,9 +238,9 @@ function extDeMime(mime) {
  * pra cair no mesmo fluxo de comprovantes do processarEntrada/receberArquivo.
  * Muta `p` no lugar. Em falha, marca mediaError/mediaTooLarge (o fluxo chama humano).
  */
-export async function cloudPrepararMidia(p, unitId) {
+export async function cloudPrepararMidia(p, unitId, cfg = null) {
   try {
-    const mid = await cloudBaixarMidia(p.mediaId);
+    const mid = await cloudBaixarMidia(p.mediaId, cfg);
     if (!mid || !mid.base64) { p.mediaError = true; return; }
     const buf = Buffer.from(mid.base64, 'base64');
     if (buf.length > LIMITE_MIDIA_BYTES) { p.mediaTooLarge = true; return; }
