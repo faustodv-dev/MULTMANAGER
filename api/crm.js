@@ -5,7 +5,8 @@ import { diarioDoAluno } from './_lib/diario.js';
 import { segredosUnidade } from './_lib/conversa.js';
 import { atenderInterno } from './_lib/agente_interno.js';
 import { embutir } from './_lib/ia.js';
-import { cloudEnviarTemplate } from './_lib/whatsapp_cloud.js';
+import { cloudEnviarTemplate, cloudCriarTemplate } from './_lib/whatsapp_cloud.js';
+import { TEMPLATES_DEF } from './_lib/wa_templates.js';
 import { createRequire } from 'module';
 
 // Carrega o pacote de manuais da MIA (api/_data/manuais_seed.json) de forma compatível com ESM.
@@ -471,6 +472,21 @@ export default async function handler(req, res) {
       if (!cod) return res.status(400).json({ erro: 'sem_codigo', mensagem: 'Código do aluno é obrigatório.' });
       const r = await diarioDoAluno(unitId, cod);
       return res.status(200).json({ ok: true, ...r });
+    } catch (e) { return res.status(500).json({ erro: 'erro', mensagem: e.message }); }
+  }
+
+  // Cria/atualiza TODOS os templates das réguas na Meta, de uma vez, via API. SÓ master.
+  // Idempotente: template que já existe conta como 'existente' (não duplica).
+  if (acao === 'wa_templates_criar') {
+    if (eu.papel !== 'master') return res.status(403).json({ erro: 'sem_permissao' });
+    try {
+      const resultados = [];
+      for (const def of TEMPLATES_DEF) resultados.push(await cloudCriarTemplate(def));
+      const criados = resultados.filter((r) => r.ok && r.status !== 'existente').length;
+      const existentes = resultados.filter((r) => r.status === 'existente').length;
+      const erros = resultados.filter((r) => !r.ok).map((r) => ({ nome: r.nome, erro: r.erro }));
+      await registrar('wa_cloud', 'criar_templates', erros.length === 0, { detalhe: { criados, existentes, erros: erros.length } });
+      return res.status(200).json({ total: TEMPLATES_DEF.length, criados, existentes, erros });
     } catch (e) { return res.status(500).json({ erro: 'erro', mensagem: e.message }); }
   }
 

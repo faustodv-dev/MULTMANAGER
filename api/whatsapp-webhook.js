@@ -1,7 +1,7 @@
 import { CFG, igual, faltandoConfig, registrar } from './_lib/base.js';
 import { processarEntrada } from './_lib/entrada.js';
 import { flushOcorrenciasEnviadas } from './_lib/ocorrencias.js';
-import { cloudVerificar, cloudExtrairMensagens, cloudUnidadePorPhoneId } from './_lib/whatsapp_cloud.js';
+import { cloudVerificar, cloudExtrairMensagens, cloudUnidadePorPhoneId, cloudBaixarMidia } from './_lib/whatsapp_cloud.js';
 
 export const config = { maxDuration: 60 };
 
@@ -24,10 +24,18 @@ export default async function handler(req, res) {
           unitId: unidade?.id || null,
           detalhe: { tipo: it.tipo, de: it.p.phone, resolveu: !!unidade, transporte: unidade?.transporte || null }
         });
-        if (unidade && unidade.transporte === 'cloud' && it.tipo === 'text' && it.p.message) {
-          await processarEntrada({ unitId: unidade.id, ...it.p }, { canal: 'whatsapp' });
+        if (unidade && unidade.transporte === 'cloud') {
+          // Áudio: baixa a mídia da Cloud API → base64 (o processarEntrada transcreve).
+          if (it.tipo === 'audio' && it.p.audioMediaId) {
+            const mid = await cloudBaixarMidia(it.p.audioMediaId);
+            if (mid) { it.p.audioBase64 = mid.base64; it.p.audioMimeType = mid.mime; }
+          }
+          if ((it.tipo === 'text' && it.p.message) || (it.tipo === 'audio' && it.p.audioBase64)) {
+            await processarEntrada({ unitId: unidade.id, ...it.p }, { canal: 'whatsapp' });
+          }
         }
-        // Fase 2: áudio/imagem/documento (download de mídia) + assinatura X-Hub-Signature-256.
+        // Imagem/documento (comprovantes) na Cloud: Fase 2.5 (upload pro storage do Supabase).
+        // Assinatura X-Hub-Signature-256 do webhook: Fase 2.5 (hardening pré-cutover).
       }
     } catch (e) {
       await registrar('wa_cloud', 'inbound', false, { detalhe: { erro: String(e.message || e).slice(0, 300) } });

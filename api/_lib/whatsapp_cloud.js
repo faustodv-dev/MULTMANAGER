@@ -67,6 +67,49 @@ export function cloudEnviarTemplate(telefone, { nome, idioma = 'pt_BR', componen
   return graphEnviar(opts.phoneId, { to: soDigitos(telefone), type: 'template', template }, { ...opts, rotulo: 'enviar_template' });
 }
 
+/** Cria (submete para análise) um template na WABA via Graph API. Duplicado conta como 'existente'. */
+export async function cloudCriarTemplate({ nome, categoria = 'UTILITY', idioma = 'pt_BR', corpo, exemplos = [] }) {
+  const c = cloudCfg();
+  if (!c.token || !c.wabaId) return { ok: false, nome, status: 'config_ausente' };
+  const body = {
+    name: nome,
+    language: idioma,
+    category: categoria,
+    components: [{ type: 'BODY', text: corpo, example: { body_text: [exemplos.map((e) => String(e))] } }]
+  };
+  try {
+    const r = await fetch(`${GRAPH}/${c.version}/${encodeURIComponent(c.wabaId)}/message_templates`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${c.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(20000)
+    });
+    const json = await r.json().catch(() => ({}));
+    if (r.ok && json.id) return { ok: true, nome, status: json.status || 'enviado', id: json.id };
+    const msg = String(json?.error?.error_user_msg || json?.error?.message || '').toLowerCase();
+    if (msg.includes('already exists') || msg.includes('já existe')) return { ok: true, nome, status: 'existente' };
+    return { ok: false, nome, status: 'erro', erro: json?.error?.message || `http_${r.status}` };
+  } catch (e) {
+    return { ok: false, nome, status: 'erro', erro: e.message };
+  }
+}
+
+/** Baixa uma mídia recebida (áudio/imagem/documento) da Cloud API. Retorna { base64, mime } ou null. */
+export async function cloudBaixarMidia(mediaId) {
+  const c = cloudCfg();
+  if (!mediaId || !c.token) return null;
+  try {
+    const meta = await fetch(`${GRAPH}/${c.version}/${encodeURIComponent(mediaId)}`, {
+      headers: { Authorization: `Bearer ${c.token}` }, signal: AbortSignal.timeout(15000)
+    }).then((r) => r.json()).catch(() => null);
+    if (!meta || !meta.url) return null;
+    const resp = await fetch(meta.url, { headers: { Authorization: `Bearer ${c.token}` }, signal: AbortSignal.timeout(20000) });
+    if (!resp.ok) return null;
+    const buf = Buffer.from(await resp.arrayBuffer());
+    return { base64: buf.toString('base64'), mime: meta.mime_type || resp.headers.get('content-type') || null };
+  } catch { return null; }
+}
+
 /** Verificação do webhook (GET) que a Meta faz ao assinar: ecoa hub.challenge se o verify_token bater. */
 export function cloudVerificar(req, res) {
   const c = cloudCfg();
