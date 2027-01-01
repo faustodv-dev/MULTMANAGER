@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { supabase, registrar, CFG } from './base.js';
 
 // WhatsApp Cloud API (Meta). Transporte oficial, 100% independente do gateway Baileys.
@@ -11,9 +12,42 @@ function cloudCfg() {
     phoneId: process.env.WHATSAPP_PHONE_NUMBER_ID || '',
     wabaId: process.env.WHATSAPP_WABA_ID || '',
     verify: process.env.WHATSAPP_VERIFY_TOKEN || '',
+    appSecret: process.env.WHATSAPP_APP_SECRET || '',
     version: process.env.WHATSAPP_API_VERSION || 'v23.0'
   };
 }
+
+/** Verificação do webhook (GET hub.challenge), no estilo web-standard (Request/searchParams). */
+export function cloudVerificarChallenge(searchParams) {
+  const c = cloudCfg();
+  const mode = searchParams.get('hub.mode');
+  const token = searchParams.get('hub.verify_token');
+  const challenge = searchParams.get('hub.challenge');
+  if (mode === 'subscribe' && token && c.verify && token === c.verify) {
+    return { ok: true, challenge: String(challenge ?? '') };
+  }
+  return { ok: false, challenge: '' };
+}
+
+/** Valida a assinatura X-Hub-Signature-256 da Meta sobre o corpo CRU (raw body). */
+export function cloudAssinaturaValida(rawBody, header) {
+  const c = cloudCfg();
+  if (!c.appSecret || !header) return false;
+  try {
+    const esperado = 'sha256=' + crypto.createHmac('sha256', c.appSecret).update(rawBody, 'utf8').digest('hex');
+    const a = Buffer.from(header);
+    const b = Buffer.from(esperado);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
+}
+
+/** Há App Secret configurado? (sem ele, não dá pra validar assinatura). */
+export function cloudTemAppSecret() { return !!cloudCfg().appSecret; }
+
+/** Recusar de verdade requisições sem assinatura válida? (padrão: não — modo auditoria). */
+export function cloudAssinaturaEnforce() { return process.env.WHATSAPP_VERIFY_ENFORCE === '1'; }
 
 export function cloudConfigurado() {
   const c = cloudCfg();
@@ -108,20 +142,6 @@ export async function cloudBaixarMidia(mediaId) {
     const buf = Buffer.from(await resp.arrayBuffer());
     return { base64: buf.toString('base64'), mime: meta.mime_type || resp.headers.get('content-type') || null };
   } catch { return null; }
-}
-
-/** Verificação do webhook (GET) que a Meta faz ao assinar: ecoa hub.challenge se o verify_token bater. */
-export function cloudVerificar(req, res) {
-  const c = cloudCfg();
-  const q = req.query || {};
-  const mode = q['hub.mode'];
-  const token = q['hub.verify_token'];
-  const challenge = q['hub.challenge'];
-  if (mode === 'subscribe' && token && c.verify && token === c.verify) {
-    res.setHeader('Content-Type', 'text/plain');
-    return res.status(200).send(String(challenge ?? ''));
-  }
-  return res.status(403).json({ erro: 'verify_falhou' });
 }
 
 /**
