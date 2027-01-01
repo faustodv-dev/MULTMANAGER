@@ -6,8 +6,10 @@ import { supabase, registrar, CFG } from './base.js';
 // Recebimento: webhook direto Meta -> Vercel (ver api/whatsapp-webhook.js).
 const GRAPH = 'https://graph.facebook.com';
 
-function cloudCfg() {
-  return {
+// Config da Cloud API. `over` traz credenciais POR UNIDADE (multi-Meta); campos preenchidos
+// ganham das envs globais, campos vazios caem no fallback da env (compat conta única).
+function cloudCfg(over = {}) {
+  const env = {
     token: process.env.WHATSAPP_TOKEN || '',
     phoneId: process.env.WHATSAPP_PHONE_NUMBER_ID || '',
     wabaId: process.env.WHATSAPP_WABA_ID || '',
@@ -15,6 +17,31 @@ function cloudCfg() {
     appSecret: process.env.WHATSAPP_APP_SECRET || '',
     version: process.env.WHATSAPP_API_VERSION || 'v23.0'
   };
+  const pick = {};
+  for (const k of Object.keys(env)) if (over && over[k]) pick[k] = over[k];
+  return { ...env, ...pick };
+}
+
+/** Config da Cloud API da UNIDADE (multi-Meta): credenciais por unidade em unit_secrets
+ *  + o phone_number_id em units; cai pra env global no que a unidade não tiver preenchido. */
+export async function cloudCfgUnidade(unitId) {
+  if (!unitId) return cloudCfg();
+  try {
+    const [{ data: s }, { data: u }] = await Promise.all([
+      supabase.from('unit_secrets').select('wa_token, wa_waba_id, wa_app_secret, wa_verify_token, wa_api_version').eq('unit_id', unitId).maybeSingle(),
+      supabase.from('units').select('wa_phone_number_id').eq('id', unitId).maybeSingle()
+    ]);
+    return cloudCfg({
+      token: s?.wa_token || '',
+      wabaId: s?.wa_waba_id || '',
+      appSecret: s?.wa_app_secret || '',
+      verify: s?.wa_verify_token || '',
+      version: s?.wa_api_version || '',
+      phoneId: u?.wa_phone_number_id || ''
+    });
+  } catch {
+    return cloudCfg();
+  }
 }
 
 /** Verificação do webhook (GET hub.challenge), no estilo web-standard (Request/searchParams). */
@@ -56,8 +83,8 @@ export function cloudConfigurado() {
 
 const soDigitos = (t) => String(t || '').replace(/\D/g, '');
 
-async function graphEnviar(phoneId, payload, { unitId = null, conversaId = null, rotulo = 'enviar' } = {}) {
-  const c = cloudCfg();
+async function graphEnviar(phoneId, payload, { cfg = null, unitId = null, conversaId = null, rotulo = 'enviar' } = {}) {
+  const c = cfg || cloudCfg();
   const pid = phoneId || c.phoneId;
   const inicio = Date.now();
   if (!c.token || !pid) {
@@ -102,8 +129,8 @@ export function cloudEnviarTemplate(telefone, { nome, idioma = 'pt_BR', componen
 }
 
 /** Cria (submete para análise) um template na WABA via Graph API. Duplicado conta como 'existente'. */
-export async function cloudCriarTemplate({ nome, categoria = 'UTILITY', idioma = 'pt_BR', corpo, exemplos = [] }) {
-  const c = cloudCfg();
+export async function cloudCriarTemplate({ nome, categoria = 'UTILITY', idioma = 'pt_BR', corpo, exemplos = [] }, cfg = null) {
+  const c = cfg || cloudCfg();
   if (!c.token || !c.wabaId) return { ok: false, nome, status: 'config_ausente' };
   const body = {
     name: nome,
@@ -129,8 +156,8 @@ export async function cloudCriarTemplate({ nome, categoria = 'UTILITY', idioma =
 }
 
 /** Baixa uma mídia recebida (áudio/imagem/documento) da Cloud API. Retorna { base64, mime } ou null. */
-export async function cloudBaixarMidia(mediaId) {
-  const c = cloudCfg();
+export async function cloudBaixarMidia(mediaId, cfg = null) {
+  const c = cfg || cloudCfg();
   if (!mediaId || !c.token) return null;
   try {
     const meta = await fetch(`${GRAPH}/${c.version}/${encodeURIComponent(mediaId)}`, {
@@ -206,9 +233,9 @@ function extDeMime(mime) {
  * pra cair no mesmo fluxo de comprovantes do processarEntrada/receberArquivo.
  * Muta `p` no lugar. Em falha, marca mediaError/mediaTooLarge (o fluxo chama humano).
  */
-export async function cloudPrepararMidia(p, unitId) {
+export async function cloudPrepararMidia(p, unitId, cfg = null) {
   try {
-    const mid = await cloudBaixarMidia(p.mediaId);
+    const mid = await cloudBaixarMidia(p.mediaId, cfg);
     if (!mid || !mid.base64) { p.mediaError = true; return; }
     const buf = Buffer.from(mid.base64, 'base64');
     if (buf.length > LIMITE_MIDIA_BYTES) { p.mediaTooLarge = true; return; }
