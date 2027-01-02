@@ -123,6 +123,7 @@ async function vinculo(res, acao, unitId, b, eu) {
       if (a) candidatos = [{
         cod_alu: String(a.cod_alu), nome: a.nome, ativo: a.ativo,
         nome_responsavel: a.nome_responsavel || null, cpf_responsavel: a.cpf_responsavel || null,
+        whatsapp: a.whatsapp || null, whatsapp_responsavel: a.whatsapp_responsavel || null,
         cursos: cursosAtivos(a.matriculas), grupo: grupoDeAluno(a)
       }];
     } else if (cpf.length === 11 || fone.length >= 10) {
@@ -137,6 +138,7 @@ async function vinculo(res, acao, unitId, b, eu) {
         for (const a of (g.alunos || [])) candidatos.push({
           cod_alu: String(a.cod_alu), nome: a.nome, ativo: a.ativo,
           nome_responsavel: g.nome_responsavel || null, cpf_responsavel: g.cpf_responsavel || null,
+          whatsapp: a.whatsapp || null, whatsapp_responsavel: a.whatsapp_responsavel || g.whatsapp_responsavel || null,
           cursos: cursosAtivos(a.matriculas), grupo
         });
       }

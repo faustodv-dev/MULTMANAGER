@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Bot, FileText, Send, UserRound, CheckCircle2, Paperclip, Link2 } from "lucide-react";
+import { Bot, FileText, Send, UserRound, CheckCircle2, Paperclip, Link2, Plus } from "lucide-react";
 import { api, supabase, urlArquivo, dataHora, telefoneBonito, type Conversa, type Mensagem } from "@/lib/supabase";
 import { useAuth } from "@/lib/auth";
 import { Button } from "@/components/ui/button";
@@ -107,6 +107,13 @@ export default function Atendimento() {
   const conversa = conversas.find((c) => c.id === atual) ?? null;
   const aguardando = conversas.filter((c) => c.status === "aguardando_humano").length;
 
+  // Conversa recém-iniciada: injeta na lista (independe de filtro) e abre.
+  const aoCriarConversa = async (id: string) => {
+    const { data } = await supabase.from("conversas").select("*").eq("id", id).maybeSingle();
+    if (data) setConversas((prev) => (prev.some((c) => c.id === id) ? prev.map((c) => (c.id === id ? (data as Conversa) : c)) : [data as Conversa, ...prev]));
+    setAtual(id);
+  };
+
   return (
     <div className="flex h-full">
       <section className={cn("flex w-full flex-col border-r md:w-96", atual && "hidden md:flex")}>
@@ -116,6 +123,7 @@ export default function Atendimento() {
               {unidades.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
             </select>
           )}
+          <NovaConversa unidade={unidade} onCriada={aoCriarConversa} />
           <div className="flex gap-1 rounded-lg border bg-muted/40 p-1">
             <button onClick={() => setTipo("avulsas")} className={cn("flex-1 rounded-md px-3 py-1.5 text-sm font-medium transition-colors", tipo === "avulsas" ? "bg-background shadow-sm" : "text-muted-foreground hover:text-foreground")}>Conversas</button>
             <button onClick={() => setTipo("grupos")} className={cn("flex-1 rounded-md px-3 py-1.5 text-sm font-medium transition-colors", tipo === "grupos" ? "bg-background shadow-sm" : "text-muted-foreground hover:text-foreground")}>Grupos{totalGrupos ? ` (${totalGrupos})` : ""}</button>
@@ -174,7 +182,177 @@ export default function Atendimento() {
   );
 }
 
-type Cand = { cod_alu: string; nome: string; ativo?: boolean; nome_responsavel?: string | null; cursos?: string[]; grupo?: any };
+type Cand = { cod_alu: string; nome: string; ativo?: boolean; nome_responsavel?: string | null; cursos?: string[]; grupo?: any; whatsapp?: string | null; whatsapp_responsavel?: string | null };
+
+// Templates aprovados (Meta) — espelha api/_lib/wa_templates.js (MAPA). Só usado quando a
+// unidade está na Cloud API: conversa nova = fora da janela de 24h, então exige template.
+const TEMPLATES_CLOUD: { categoria: string; label: string; params: string[] }[] = [
+  { categoria: "lembrete_aula", label: "Lembrete de aula", params: ["aluno", "curso", "dia_semana", "horario", "turma"] },
+  { categoria: "cob0", label: "Vencimento hoje", params: ["responsavel", "aluno", "vencimento"] },
+  { categoria: "cob1", label: "Cobrança em atraso", params: ["responsavel", "aluno", "vencimento"] },
+  { categoria: "falta1", label: "Aviso de falta", params: ["aluno", "curso"] },
+  { categoria: "consec2", label: "Faltas consecutivas", params: ["aluno", "curso"] },
+];
+
+// Normaliza telefone BR para o formato WhatsApp (55 + DDD + número). null se inválido. Igual ao backend.
+function normFone(raw: string): string | null {
+  let d = raw.replace(/\D/g, "");
+  if (d.length >= 10 && d.length <= 11) d = "55" + d;
+  if (/^55\d{10,11}$/.test(d)) {
+    const ddd = Number(d.slice(2, 4));
+    if (ddd >= 11 && ddd <= 99) return d;
+  }
+  return null;
+}
+
+// Botão + diálogo para INICIAR uma conversa manual (por número digitado ou por aluno).
+// Baileys: texto livre. Cloud (Meta): seletor de template (fora da janela de 24h).
+function NovaConversa({ unidade, onCriada }: { unidade: string; onCriada: (id: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [aba, setAba] = useState<"numero" | "aluno">("numero");
+  const [fone, setFone] = useState("");
+  const [nome, setNome] = useState("");
+  const [texto, setTexto] = useState("");
+  const [enviando, setEnviando] = useState(false);
+  const [transporte, setTransporte] = useState("baileys");
+  const [catTpl, setCatTpl] = useState(TEMPLATES_CLOUD[0].categoria);
+  const [vars, setVars] = useState<Record<string, string>>({});
+  const [modoBusca, setModoBusca] = useState<"codigo" | "resp">("codigo");
+  const [codigo, setCodigo] = useState("");
+  const [cpf, setCpf] = useState("");
+  const [buscando, setBuscando] = useState(false);
+  const [cands, setCands] = useState<Cand[]>([]);
+
+  const ehCloud = transporte === "cloud";
+  const tplDef = TEMPLATES_CLOUD.find((t) => t.categoria === catTpl) || TEMPLATES_CLOUD[0];
+
+  useEffect(() => {
+    if (!open) return;
+    setTransporte("baileys");
+    supabase.from("units").select("transporte").eq("id", unidade).maybeSingle()
+      .then(({ data }) => setTransporte((data as { transporte?: string } | null)?.transporte || "baileys"));
+  }, [open, unidade]);
+
+  const limpar = () => { setFone(""); setNome(""); setTexto(""); setCands([]); setCodigo(""); setCpf(""); setVars({}); setAba("numero"); };
+
+  const buscar = async () => {
+    setBuscando(true); setCands([]);
+    try {
+      const corpo: Record<string, string> = { acao: "vincular_buscar", unidade };
+      if (modoBusca === "codigo") corpo.codigo = codigo.trim(); else corpo.cpf = cpf.trim();
+      const r = await api<{ candidatos: Cand[] }>("crm", corpo);
+      setCands(r.candidatos || []);
+      if (!r.candidatos?.length) toast.info("Nada encontrado. Confira o código ou o CPF.");
+    } catch (e: any) { toast.error(e.message); } finally { setBuscando(false); }
+  };
+
+  const usarAluno = (c: Cand) => {
+    const tel = c.whatsapp_responsavel || c.whatsapp || "";
+    if (!tel) { toast.error("Aluno sem telefone cadastrado. Digite o número na aba \u201cPor número\u201d."); return; }
+    setFone(tel);
+    setNome(c.nome_responsavel || c.nome || "");
+    setVars((v) => ({ ...v, aluno: c.nome || "", responsavel: c.nome_responsavel || "", curso: (c.cursos && c.cursos[0]) || "" }));
+    setAba("numero");
+    toast.success(`Número de ${c.nome} carregado. Escreva a mensagem e inicie.`);
+  };
+
+  const iniciar = async () => {
+    const f = normFone(fone);
+    if (!f) { toast.error("Telefone inválido. Use DDD + número (ex.: 64 99999-9999)."); return; }
+    if (!ehCloud && !texto.trim()) { toast.error("Escreva a mensagem."); return; }
+    setEnviando(true);
+    try {
+      const corpo: Record<string, unknown> = { unidade, telefone: f };
+      if (nome.trim()) corpo.nome = nome.trim();
+      if (texto.trim()) corpo.texto = texto.trim();
+      if (ehCloud) corpo.template = { categoria: catTpl, vars };
+      const r = await api<{ conversa_id: string }>("enviar-mensagem", corpo);
+      toast.success("Conversa iniciada.");
+      setOpen(false); limpar();
+      if (r.conversa_id) onCriada(r.conversa_id);
+    } catch (e: any) {
+      toast.error(e.message === "telefone_invalido" ? "Telefone inválido." : (e.message || "Falha ao iniciar conversa."));
+    } finally { setEnviando(false); }
+  };
+
+  return (
+    <>
+      <Button size="sm" className="w-full" onClick={() => setOpen(true)}><Plus className="mr-1 h-4 w-4" />Nova conversa</Button>
+      <Dialog open={open} onOpenChange={(o) => { setOpen(o); if (!o) limpar(); }}>
+        <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
+          <DialogHeader><DialogTitle>Nova conversa</DialogTitle></DialogHeader>
+          <div className="flex gap-1 rounded-lg border bg-muted/40 p-1">
+            <button onClick={() => setAba("numero")} className={cn("flex-1 rounded-md px-3 py-1.5 text-sm font-medium", aba === "numero" ? "bg-background shadow-sm" : "text-muted-foreground")}>Por número</button>
+            <button onClick={() => setAba("aluno")} className={cn("flex-1 rounded-md px-3 py-1.5 text-sm font-medium", aba === "aluno" ? "bg-background shadow-sm" : "text-muted-foreground")}>Por aluno</button>
+          </div>
+
+          {aba === "aluno" ? (
+            <div className="space-y-2">
+              <div className="flex gap-1 rounded-lg border bg-muted/40 p-1">
+                <button onClick={() => setModoBusca("codigo")} className={cn("flex-1 rounded-md px-3 py-1.5 text-sm font-medium", modoBusca === "codigo" ? "bg-background shadow-sm" : "text-muted-foreground")}>Por código</button>
+                <button onClick={() => setModoBusca("resp")} className={cn("flex-1 rounded-md px-3 py-1.5 text-sm font-medium", modoBusca === "resp" ? "bg-background shadow-sm" : "text-muted-foreground")}>Por CPF do responsável</button>
+              </div>
+              <div className="flex gap-2">
+                {modoBusca === "codigo" ? (
+                  <Input autoFocus placeholder="Código do aluno (ex.: 14005)" value={codigo} onChange={(e) => setCodigo(e.target.value)} onKeyDown={(e) => e.key === "Enter" && buscar()} />
+                ) : (
+                  <Input autoFocus placeholder="CPF do responsável (só números)" value={cpf} onChange={(e) => setCpf(e.target.value)} onKeyDown={(e) => e.key === "Enter" && buscar()} />
+                )}
+                <Button onClick={buscar} disabled={buscando || (modoBusca === "codigo" ? !codigo.trim() : !cpf.trim())}>{buscando ? "Buscando…" : "Buscar"}</Button>
+              </div>
+              <div className="space-y-2">
+                {cands.map((c) => {
+                  const tel = c.whatsapp_responsavel || c.whatsapp || "";
+                  return (
+                    <div key={c.cod_alu} className="flex items-center justify-between gap-2 rounded-md border p-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium">{c.nome} <span className="font-normal text-muted-foreground">· cód. {c.cod_alu}</span></p>
+                        <p className="truncate text-xs text-muted-foreground">
+                          {c.nome_responsavel ? `resp.: ${c.nome_responsavel} · ` : ""}{tel ? telefoneBonito(tel) : "sem telefone cadastrado"}
+                        </p>
+                      </div>
+                      <Button size="sm" onClick={() => usarAluno(c)} disabled={!tel}>Usar</Button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <div>
+                <label className="text-xs font-medium text-muted-foreground">Telefone (com DDD)</label>
+                <Input autoFocus placeholder="Ex.: 64 99999-9999" value={fone} onChange={(e) => setFone(e.target.value)} />
+                {fone.trim() && !normFone(fone) && <p className="mt-1 text-xs text-destructive">Número incompleto — inclua DDD + número.</p>}
+              </div>
+              <div>
+                <label className="text-xs font-medium text-muted-foreground">Nome do contato (opcional)</label>
+                <Input placeholder="Ex.: Maria (mãe do João)" value={nome} onChange={(e) => setNome(e.target.value)} />
+              </div>
+
+              {ehCloud ? (
+                <div className="space-y-2 rounded-md border border-sky-300 bg-sky-50 p-2 dark:border-sky-800 dark:bg-sky-950">
+                  <p className="text-xs text-muted-foreground">Esta unidade usa a <b>Meta (Cloud API)</b>. Conversa nova exige um <b>template aprovado</b>.</p>
+                  <select className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={catTpl} onChange={(e) => setCatTpl(e.target.value)}>
+                    {TEMPLATES_CLOUD.map((t) => <option key={t.categoria} value={t.categoria}>{t.label}</option>)}
+                  </select>
+                  {tplDef.params.map((p) => (
+                    <Input key={p} placeholder={p} value={vars[p] || ""} onChange={(e) => setVars((v) => ({ ...v, [p]: e.target.value }))} />
+                  ))}
+                </div>
+              ) : (
+                <Textarea rows={3} placeholder="Mensagem" value={texto} onChange={(e) => setTexto(e.target.value)} />
+              )}
+
+              <Button className="w-full" onClick={iniciar} disabled={enviando || !normFone(fone) || (!ehCloud && !texto.trim())}>
+                <Send className="mr-1 h-4 w-4" />{enviando ? "Enviando…" : "Iniciar conversa"}
+              </Button>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
 
 // Botão + diálogo para amarrar esta conversa a um aluno do MULT (quando o WhatsApp
 // não bate com o telefone cadastrado). Vale para a conversa e os próximos contatos do número.
