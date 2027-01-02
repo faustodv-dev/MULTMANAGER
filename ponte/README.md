@@ -15,6 +15,7 @@ chama a ponte por HTTPS; a ponte é a única peça que toca o banco do sistema e
 | `ping`, `unidade` | leitura | teste de conexão e dados da franquia |
 | `buscar_telefone`, `buscar_cpf` | leitura | alunos agrupados por **CPF do responsável**, com todos os dependentes |
 | `aluno` | leitura | cadastro e matrículas |
+| `alunos_ativos` | leitura | lista enxuta das matrículas ativas (cod_alu, nome, curso, turma) para o Diário de Bordo sincronizar 1x/dia; sem CPF/telefone |
 | `parcelas` | leitura | parcelas em aberto em **documentos** (mesmo aluno + vencimento), com valor devido na data |
 | `conciliar` | leitura | quais documentos um valor pago quita exatamente |
 | `frequencia`, `ocorrencias`, `agendamentos`, `cartas` | leitura | apoio ao atendimento |

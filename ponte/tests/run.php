@@ -273,5 +273,17 @@ confere('notas: data br', $nova['data'], '20/11/2026');
 $fin->removerNota((string)$ln['cod']);
 confere('nota removida', $db->um('SELECT COD FROM s_cad_nota WHERE COD = ?', [$ln['cod']]), null);
 
+
+echo "== Alunos ativos (sincronização do Diário de Bordo)\n";
+$at = $escola->alunosAtivos();
+$ids = array_column($at['alunos'], 'cod_alu');
+confere('ativos: traz 13882 e 20001', in_array('13882', $ids, true) && in_array('20001', $ids, true), true);
+$inf = $escola->alunosAtivos(['INF']);
+confere('ativos: filtro por curso', count(array_filter($inf['alunos'], fn($x) => $x['curso'] !== 'INF')), 0);
+$x = current(array_filter($inf['alunos'], fn($x) => $x['cod_alu'] === '13882'));
+confere('ativos: turma canônica', $x['turma'], '001INF');
+confere('ativos: sem dados sensíveis', array_keys($x), ['cod_alu', 'nome', 'matricula', 'curso', 'curso_nome', 'turma', 'turma_nome']);
+confere('ativos: limite', $escola->alunosAtivos([], 1)['limite_atingido'], true);
+
 echo "\n$total verificações, $falhas falha(s)\n";
 exit($falhas ? 1 : 0);
