@@ -136,6 +136,7 @@ try {
         'nota_opcoes' => $escola->notaOpcoes($s('cod_alu')),
         'nota_listar' => $escola->notas($s('cod_alu'), (int)($req['limite'] ?? 50)),
         'alunos_com_aula' => $escola->alunosComAula($s('data')),
+        'alunos_ativos' => $escola->alunosAtivos(array_map('strval', (array)($req['cursos'] ?? [])), (int)($req['limite'] ?? 5000)),
         'justificativa_falta' => $escola->justificativaDeFalta($s('cod_alu'), $s('data')),
         'status_certificado' => $escola->statusCertificado($s('cod_alu')),
         'cronograma_turma' => $escola->cronogramaTurma($s('cod_alu')),

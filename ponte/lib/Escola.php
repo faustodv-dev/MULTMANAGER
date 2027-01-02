@@ -161,6 +161,52 @@ final class Escola
         return $this->cacheCursos;
     }
 
+    /**
+     * Lista enxuta das matrículas ATIVAS da unidade, para o Diário de Bordo sincronizar
+     * os alunos 1x/dia. Somente leitura, UMA consulta (+ nomes de turma/curso).
+     * Dados mínimos (LGPD): sem CPF, telefone, e-mail ou endereço.
+     * @param array<int,string> $cursos filtra por código de curso (s_cad_matricula.NOM_CUR); vazio = todos
+     */
+    public function alunosAtivos(array $cursos = [], int $limite = 5000): array
+    {
+        $limite = max(1, min($limite, 10000));
+        $cursos = array_values(array_filter(array_map(fn($c) => trim((string)$c), $cursos), fn($c) => $c !== ''));
+        $sql = "SELECT m.COD_ALU, m.COD_MATRICULA, m.NOM_CUR, m.COD_TUR, m.STATUS_MAT, a.NOM_ALU
+                FROM s_cad_matricula m
+                JOIN s_cad_aluno a ON a.COD_ALU = m.COD_ALU
+                WHERE m.STATUS_MAT = 'Ativo'";
+        if ($cursos) {
+            $sql .= ' AND m.NOM_CUR IN (' . implode(',', array_fill(0, count($cursos), '?')) . ')';
+        }
+        $sql .= " ORDER BY m.COD_ALU LIMIT $limite";
+        $mats = $this->db->todos($sql, $cursos);
+
+        $codTurs = array_values(array_unique(array_filter(array_map(fn($m) => (string)$m['COD_TUR'], $mats))));
+        $turmas = [];
+        foreach (array_chunk($codTurs, 500) as $chunk) {
+            $ph = implode(',', array_fill(0, count($chunk), '?'));
+            foreach ($this->db->todos("SELECT COD_TUR, NOM_TUR FROM s_cad_turma WHERE COD_TUR IN ($ph)", $chunk) as $t) {
+                $turmas[(string)$t['COD_TUR']] = trim(Texto::doBanco($t['NOM_TUR'] ?? ''));
+            }
+        }
+        $nomes = $this->nomesCursos(array_map(fn($m) => (string)$m['NOM_CUR'], $mats));
+        $out = [];
+        foreach ($mats as $m) {
+            $cur = trim((string)$m['NOM_CUR']);
+            $tur = trim((string)$m['COD_TUR']);
+            $out[] = [
+                'cod_alu' => (string)$m['COD_ALU'],
+                'nome' => trim(Texto::doBanco($m['NOM_ALU'] ?? '')),
+                'matricula' => (string)$m['COD_MATRICULA'],
+                'curso' => $cur,
+                'curso_nome' => $nomes[$cur] ?? $cur,
+                'turma' => $tur,
+                'turma_nome' => $turmas[$tur] ?? '',
+            ];
+        }
+        return ['total' => count($out), 'limite_atingido' => count($out) >= $limite, 'alunos' => $out];
+    }
+
     /** Agrupa por CPF do responsável e acrescenta os demais dependentes desse CPF. */
     private function agruparPorResponsavel(array $alunos): array
     {
